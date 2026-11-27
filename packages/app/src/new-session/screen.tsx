@@ -53,6 +53,7 @@ export default function NewSessionPage(props: { draftId: string }) {
     draftID: props.draftId,
     worktree: workspace.selection.value,
     branch: workspace.bar.branch,
+    conversationID: () => draftTab()?.conversationID,
     submitted: workspace.selection.remember,
     mcp,
   })

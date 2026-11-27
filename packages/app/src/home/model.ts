@@ -75,11 +75,13 @@ export function createHomeController() {
     layout.home.setSelection(next)
   }
 
-  function openProjectNewSession(conn: ServerConnection.Any, directory: string) {
+  function openProjectNewSession(conn: ServerConnection.Any, directory: string, conversationID?: string) {
     const ctx = global.ensureServerCtx(conn)
     ctx.projects.open(directory)
     ctx.projects.touch(directory)
-    void tabs.newDraft({ server: ServerConnection.key(conn), directory })
+    // S-CONV2: a draft opened from a conversation carries its target, so the
+    // session created on submit is linked to that conversation.
+    void tabs.newDraft({ server: ServerConnection.key(conn), directory, conversationID })
   }
 
   function openProjectSession(conn: ServerConnection.Any, directory: string, session: SessionInfo) {

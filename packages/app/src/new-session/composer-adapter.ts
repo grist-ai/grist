@@ -23,6 +23,9 @@ export function createNewSessionComposerAdapter(props: {
   draftID: string
   worktree: () => string
   branch: () => string | undefined
+  // S-CONV2: when the draft targets a conversation, the created session is
+  // linked to it at creation (S-CONV1 semantics), never re-linked after.
+  conversationID: () => string | undefined
   submitted: () => void
   mcp: DraftMcpControls
 }) {
@@ -103,6 +106,7 @@ export function createNewSessionComposerAdapter(props: {
           providerID: selection.model.providerID,
           variant: selection.variant,
         },
+        conversationID: props.conversationID(),
         location: { directory: sessionDirectory },
       })
 

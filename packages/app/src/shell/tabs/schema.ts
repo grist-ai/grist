@@ -21,6 +21,10 @@ export const Draft = Persistence.struct({
   directory: Schema.String,
   worktree: Persistence.optional(Schema.String),
   branch: Persistence.optional(Schema.String),
+  // S-CONV2: a draft opened from a conversation targets it, so the session
+  // created on submit is linked to that conversation. Additive and optional:
+  // drafts persisted before S-CONV2 decode unchanged.
+  conversationID: Persistence.optional(Schema.String),
   mcp: Persistence.optional(Persistence.struct({ target: Schema.String, states: Persistence.record(Schema.Boolean) })),
 })
 

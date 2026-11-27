@@ -39,6 +39,20 @@ describe("tab migration", () => {
     expect(decodeTabs(Schema.encodeSync(TabStorage.Tabs)(restored))).toEqual([legacy, draft])
   })
 
+  test("round trips a draft's conversation target without changing older drafts", () => {
+    const legacy: Tab = { type: "draft", draftID: "legacy-draft", server, directory: "/project" }
+
+    const draft: Tab = {
+      ...legacy,
+      draftID: "conversation-draft",
+      conversationID: "conv_00000000000000000000000001",
+    }
+
+    const restored = decodeTabs([legacy, draft])
+    expect(restored).toEqual([legacy, draft])
+    expect(decodeTabs(Schema.encodeSync(TabStorage.Tabs)(restored))).toEqual([legacy, draft])
+  })
+
   const dropped: { name: string; stored: unknown; expected: Tab[] }[] = [
     {
       name: "null and malformed tabs",
