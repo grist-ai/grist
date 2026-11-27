@@ -1,8 +1,10 @@
 import { Location } from "@opencode/core/location"
 import { Session } from "@opencode/schema/session"
+import { CheckpointID } from "@opencode/schema/environment-id"
 import { Project } from "@opencode/core/project"
 import { ConversationRegistry } from "@opencode/core/conversation/registry"
 import { EnvironmentRegistry } from "@opencode/core/environment/registry"
+import { EnvironmentCheckpoint } from "@opencode/core/environment/checkpoint"
 import { InvalidRequestError } from "@opencode/protocol/errors"
 import {
   createFileStore,
@@ -25,6 +27,7 @@ import { Api } from "../api"
 export const GristHandler = HttpApiBuilder.group(Api, "server.grist", (handlers) =>
   Effect.gen(function* () {
     const environments = yield* EnvironmentRegistry.Service
+    const checkpoints = yield* EnvironmentCheckpoint.Service
     const conversations = yield* ConversationRegistry.Service
     return handlers
       .handle("grist.conversation.list", () =>
@@ -95,6 +98,46 @@ export const GristHandler = HttpApiBuilder.group(Api, "server.grist", (handlers)
           return HttpApiSchema.NoContent.make()
         }),
       )
+      .handle("grist.environment.checkpoint.create", (ctx) =>
+        Effect.gen(function* () {
+          const location = yield* Location.Service
+          return yield* checkpoints
+            .create({
+              projectID: location.project.id,
+              name: ctx.payload.name,
+              message: ctx.payload.message,
+              sessionID: ctx.payload.sessionID,
+            })
+            .pipe(Effect.mapError(checkpointError))
+        }),
+      )
+      .handle("grist.environment.checkpoint.list", (ctx) =>
+        Effect.gen(function* () {
+          const location = yield* Location.Service
+          const list = yield* checkpoints
+            .list({ projectID: location.project.id, name: ctx.params.name })
+            .pipe(Effect.mapError(checkpointError))
+          return { checkpoints: list }
+        }),
+      )
+      .handle("grist.environment.checkpoint.restore", (ctx) =>
+        Effect.gen(function* () {
+          const location = yield* Location.Service
+          if (!/^chk_[A-Za-z0-9_-]+$/.test(ctx.payload.checkpointID))
+            return yield* new InvalidRequestError({
+              message: `Invalid checkpoint id: ${ctx.payload.checkpointID}`,
+              field: "checkpointID",
+            })
+          return yield* checkpoints
+            .restore({
+              projectID: location.project.id,
+              name: ctx.payload.name,
+              checkpointID: CheckpointID.make(ctx.payload.checkpointID),
+              force: ctx.payload.force ?? false,
+            })
+            .pipe(Effect.mapError(checkpointError))
+        }),
+      )
       .handle("grist.memory.list", () =>
         Effect.gen(function* () {
           const location = yield* Location.Service
@@ -137,6 +180,40 @@ function conversationError(error: ConversationRegistry.Error): InvalidRequestErr
   if (error instanceof Project.NotFoundError)
     return new InvalidRequestError({ message: `Project not found: ${error.projectID}` })
   return new InvalidRequestError({ message: `Conversation not found: ${error.conversationID}`, field: "id" })
+}
+
+function checkpointError(error: EnvironmentCheckpoint.Error): InvalidRequestError {
+  if (error instanceof Project.NotFoundError)
+    return new InvalidRequestError({ message: `Project not found: ${error.projectID}` })
+  if (error instanceof EnvironmentRegistry.NotFoundError)
+    return new InvalidRequestError({ message: `Environment not found: ${error.name}`, field: "name" })
+  if (error instanceof EnvironmentCheckpoint.CheckpointNotFoundError)
+    return new InvalidRequestError({
+      message: `Checkpoint not found: ${error.checkpointID} for environment ${error.environmentName}`,
+      field: "checkpointID",
+    })
+  if (error instanceof EnvironmentCheckpoint.MissingWorktreeError)
+    return new InvalidRequestError({
+      message: `Environment ${error.environmentName} has no worktree at ${error.directory}; restore a checkpoint to recreate it`,
+      field: "name",
+    })
+  if (error instanceof EnvironmentCheckpoint.DirtyTreeError)
+    return new InvalidRequestError({
+      message:
+        `Environment ${error.environmentName} has changes that are not in the checkpoint: ${error.paths.slice(0, 10).join(", ")}` +
+        (error.paths.length > 10 ? ` (and ${error.paths.length - 10} more)` : "") +
+        `. Checkpoint them first, or re-run with --force to discard them`,
+      field: "name",
+    })
+  if (error instanceof EnvironmentCheckpoint.VerificationError)
+    return new InvalidRequestError({
+      message:
+        `Restore of checkpoint ${error.checkpointID} for environment ${error.environmentName} failed verification: ` +
+        error.differences.slice(0, 10).join("; ") +
+        (error.differences.length > 10 ? `; (and ${error.differences.length - 10} more)` : ""),
+      field: "checkpointID",
+    })
+  return new InvalidRequestError({ message: error.message })
 }
 
 function environmentError(error: EnvironmentRegistry.Error): InvalidRequestError {

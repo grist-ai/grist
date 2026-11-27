@@ -430,6 +430,9 @@ const layer = Layer.effect(
       })
 
     const readManifest = Effect.fnUntraced(function* (projectWorktree: string, environmentName: string, checkpointID: string) {
+      // Checkpoint ids are `chk_` + ascending-id characters; anything else can
+      // never name a checkpoint and must not reach the filesystem path.
+      if (!/^[A-Za-z0-9_-]+$/.test(checkpointID)) return undefined
       const file = path.join(storeRoot(projectWorktree, environmentName), checkpointID, "manifest.json")
       const raw = yield* fs.readFileStringSafe(AbsolutePath.make(file)).pipe(Effect.catch(() => Effect.succeed(undefined)))
       if (raw === undefined) return undefined

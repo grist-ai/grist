@@ -323,6 +323,16 @@ export type EnvironmentPolicySurface = { status: "full" | "degraded" | "unavaila
 
 export type EnvironmentStatus = "active" | "missing"
 
+export type EnvironmentCheckpointID = string
+
+export type EnvironmentCheckpointFile = { path: string; hash: string; mode: string }
+
+export type EnvironmentCheckpointStateFile = {
+  path: string
+  hash: string
+  size: number | "Infinity" | "-Infinity" | "NaN"
+}
+
 export type ConversationStatus = "active" | "done" | "archived"
 
 export type WebSearchID = string
@@ -903,6 +913,32 @@ export type EnvironmentPolicySummary = {
   environment: EnvironmentPolicySurface
   limits: EnvironmentPolicySurface
   egressAllowlist: Array<string>
+}
+
+export type EnvironmentCheckpointRestoreResult = {
+  checkpointID: EnvironmentCheckpointID
+  environmentName: string
+  commit?: string
+  verified: boolean
+  filesChecked: number | "Infinity" | "-Infinity" | "NaN"
+  stateFilesChecked: number | "Infinity" | "-Infinity" | "NaN"
+  note?: string
+}
+
+export type EnvironmentCheckpoint = {
+  id: EnvironmentCheckpointID
+  environmentID: EnvironmentID
+  environmentName: string
+  kind: EnvironmentKind
+  branch?: string
+  commit?: string
+  checkpointCommit: boolean
+  message?: string
+  sessionID?: string
+  backendSnapshotID: string | null
+  files: Array<EnvironmentCheckpointFile>
+  stateFiles: Array<EnvironmentCheckpointStateFile>
+  time: { created: number }
 }
 
 export type ConversationInfo = {
@@ -2078,6 +2114,8 @@ export type EnvironmentInfo = {
   status: EnvironmentStatus
   time: { created: number; updated: number; used?: number }
 }
+
+export type GristEnvironmentCheckpointList = { checkpoints: Array<EnvironmentCheckpoint> }
 
 export type GristConversationList = { conversations: Array<ConversationInfo> }
 
@@ -7045,6 +7083,35 @@ export type GristEnvironmentRemoveInput = {
 }
 
 export type GristEnvironmentRemoveOutput = void
+
+export type GristEnvironmentCheckpointCreateInput = {
+  readonly location?: { readonly location?: { readonly directory?: string | undefined } | undefined }["location"]
+  readonly name: { readonly name: string; readonly message?: string; readonly sessionID?: string }["name"]
+  readonly message?: { readonly name: string; readonly message?: string; readonly sessionID?: string }["message"]
+  readonly sessionID?: { readonly name: string; readonly message?: string; readonly sessionID?: string }["sessionID"]
+}
+
+export type GristEnvironmentCheckpointCreateOutput = EnvironmentCheckpoint
+
+export type GristEnvironmentCheckpointListInput = {
+  readonly name: { readonly name: string }["name"]
+  readonly location?: { readonly location?: { readonly directory?: string | undefined } | undefined }["location"]
+}
+
+export type GristEnvironmentCheckpointListOutput = GristEnvironmentCheckpointList
+
+export type GristEnvironmentCheckpointRestoreInput = {
+  readonly location?: { readonly location?: { readonly directory?: string | undefined } | undefined }["location"]
+  readonly name: { readonly name: string; readonly checkpointID: string; readonly force?: boolean }["name"]
+  readonly checkpointID: {
+    readonly name: string
+    readonly checkpointID: string
+    readonly force?: boolean
+  }["checkpointID"]
+  readonly force?: { readonly name: string; readonly checkpointID: string; readonly force?: boolean }["force"]
+}
+
+export type GristEnvironmentCheckpointRestoreOutput = EnvironmentCheckpointRestoreResult
 
 export type GristConversationListInput = {
   readonly location?: { readonly location?: { readonly directory?: string | undefined } | undefined }["location"]

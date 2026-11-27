@@ -58,6 +58,26 @@ const EnvironmentRemovePayload = Schema.Struct({
   force: optional(Schema.Boolean),
 })
 
+export const GristEnvironmentCheckpointList = Schema.Struct({
+  checkpoints: Schema.Array(Environment.Checkpoint),
+}).annotate({ identifier: "Grist.EnvironmentCheckpointList" })
+
+const EnvironmentCheckpointCreatePayload = Schema.Struct({
+  name: Environment.Name,
+  message: optional(Schema.String),
+  sessionID: optional(Schema.String),
+})
+
+const EnvironmentCheckpointListParams = Schema.Struct({
+  name: Environment.Name,
+}).annotate({ identifier: "Grist.EnvironmentCheckpointListParams" })
+
+const EnvironmentCheckpointRestorePayload = Schema.Struct({
+  name: Environment.Name,
+  checkpointID: Schema.String,
+  force: optional(Schema.Boolean),
+})
+
 export const GristConversationList = Schema.Struct({
   conversations: Schema.Array(Conversation.Info),
 }).annotate({ identifier: "Grist.ConversationList" })
@@ -188,6 +208,56 @@ export const GristGroup = HttpApiGroup.make("server.grist")
           summary: "Remove environment",
           description:
             "Remove a worktree environment and its git worktree. The local environment cannot be removed.",
+        }),
+      ),
+  )
+  .add(
+    HttpApiEndpoint.post("grist.environment.checkpoint.create", "/api/grist/environments/checkpoint", {
+      query: LocationQuery,
+      payload: EnvironmentCheckpointCreatePayload,
+      success: Environment.Checkpoint,
+      error: InvalidRequestError,
+    })
+      .annotateMerge(locationQueryOpenApi)
+      .annotateMerge(
+        OpenApi.annotations({
+          identifier: "grist.environment.checkpoint.create",
+          summary: "Checkpoint environment",
+          description:
+            "Take a checkpoint of an environment (spec §4.2): for worktree and sandbox kinds, commit the working tree to the environment's branch as a checkpoint commit and record a manifest of content hashes plus a snapshot of the environment's .grist state; for the local environment, record the manifest against the current checkout without committing.",
+        }),
+      ),
+  )
+  .add(
+    HttpApiEndpoint.get("grist.environment.checkpoint.list", "/api/grist/environments/:name/checkpoints", {
+      params: EnvironmentCheckpointListParams,
+      query: LocationQuery,
+      success: GristEnvironmentCheckpointList,
+      error: InvalidRequestError,
+    })
+      .annotateMerge(locationQueryOpenApi)
+      .annotateMerge(
+        OpenApi.annotations({
+          identifier: "grist.environment.checkpoint.list",
+          summary: "List environment checkpoints",
+          description: "All checkpoints recorded for the named environment, most recent first.",
+        }),
+      ),
+  )
+  .add(
+    HttpApiEndpoint.post("grist.environment.checkpoint.restore", "/api/grist/environments/restore", {
+      query: LocationQuery,
+      payload: EnvironmentCheckpointRestorePayload,
+      success: Environment.CheckpointRestoreResult,
+      error: InvalidRequestError,
+    })
+      .annotateMerge(locationQueryOpenApi)
+      .annotateMerge(
+        OpenApi.annotations({
+          identifier: "grist.environment.checkpoint.restore",
+          summary: "Restore environment checkpoint",
+          description:
+            "Restore an environment to a checkpoint: check out the checkpoint commit, restore the .grist state snapshot, and verify every file against the manifest hashes — a mismatch fails loudly. A worktree with changes that are not in the checkpoint is refused unless force is set; a deleted worktree is recreated. Restoring the local environment is best-effort and labeled in the result.",
         }),
       ),
   )

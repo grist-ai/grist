@@ -2298,6 +2298,37 @@ export type GristEnvironmentRemoveOperation<E = never> = (
   input: GristEnvironmentRemoveInput,
 ) => Effect.Effect<GristEnvironmentRemoveOutput, E>
 
+export type GristEnvironmentCheckpointCreateInput = {
+  readonly location?: { readonly directory?: string | undefined } | undefined
+  readonly name: Environment.Name
+  readonly message?: string | undefined
+  readonly sessionID?: string | undefined
+}
+export type GristEnvironmentCheckpointCreateOutput = Environment.Checkpoint
+export type GristEnvironmentCheckpointCreateOperation<E = never> = (
+  input: GristEnvironmentCheckpointCreateInput,
+) => Effect.Effect<GristEnvironmentCheckpointCreateOutput, E>
+
+export type GristEnvironmentCheckpointListInput = {
+  readonly name: Environment.Name
+  readonly location?: { readonly directory?: string | undefined } | undefined
+}
+export type GristEnvironmentCheckpointListOutput = { readonly checkpoints: ReadonlyArray<Environment.Checkpoint> }
+export type GristEnvironmentCheckpointListOperation<E = never> = (
+  input: GristEnvironmentCheckpointListInput,
+) => Effect.Effect<GristEnvironmentCheckpointListOutput, E>
+
+export type GristEnvironmentCheckpointRestoreInput = {
+  readonly location?: { readonly directory?: string | undefined } | undefined
+  readonly name: Environment.Name
+  readonly checkpointID: string
+  readonly force?: boolean | undefined
+}
+export type GristEnvironmentCheckpointRestoreOutput = Environment.CheckpointRestoreResult
+export type GristEnvironmentCheckpointRestoreOperation<E = never> = (
+  input: GristEnvironmentCheckpointRestoreInput,
+) => Effect.Effect<GristEnvironmentCheckpointRestoreOutput, E>
+
 export type GristConversationListInput = { readonly location?: { readonly directory?: string | undefined } | undefined }
 export type GristConversationListOutput = { readonly conversations: ReadonlyArray<Conversation.Info> }
 export type GristConversationListOperation<E = never> = (
@@ -2352,6 +2383,11 @@ export interface GristApi<E = never> {
     readonly list: GristEnvironmentListOperation<E>
     readonly create: GristEnvironmentCreateOperation<E>
     readonly remove: GristEnvironmentRemoveOperation<E>
+    readonly checkpoint: {
+      readonly create: GristEnvironmentCheckpointCreateOperation<E>
+      readonly list: GristEnvironmentCheckpointListOperation<E>
+      readonly restore: GristEnvironmentCheckpointRestoreOperation<E>
+    }
   }
   readonly conversation: {
     readonly list: GristConversationListOperation<E>

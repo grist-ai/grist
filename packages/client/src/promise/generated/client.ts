@@ -273,6 +273,12 @@ import type {
   GristEnvironmentCreateOutput,
   GristEnvironmentRemoveInput,
   GristEnvironmentRemoveOutput,
+  GristEnvironmentCheckpointCreateInput,
+  GristEnvironmentCheckpointCreateOutput,
+  GristEnvironmentCheckpointListInput,
+  GristEnvironmentCheckpointListOutput,
+  GristEnvironmentCheckpointRestoreInput,
+  GristEnvironmentCheckpointRestoreOutput,
   GristConversationListInput,
   GristConversationListOutput,
   GristConversationCreateInput,
@@ -2288,6 +2294,46 @@ export function make(options: ClientOptions) {
             },
             requestOptions,
           ),
+        checkpoint: {
+          create: (input: GristEnvironmentCheckpointCreateInput, requestOptions?: RequestOptions) =>
+            request<GristEnvironmentCheckpointCreateOutput>(
+              {
+                method: "POST",
+                path: `/api/grist/environments/checkpoint`,
+                query: { location: input["location"] },
+                body: { name: input["name"], message: input["message"], sessionID: input["sessionID"] },
+                successStatus: 200,
+                declaredStatuses: [400, 401, 404],
+                empty: false,
+              },
+              requestOptions,
+            ),
+          list: (input: GristEnvironmentCheckpointListInput, requestOptions?: RequestOptions) =>
+            request<GristEnvironmentCheckpointListOutput>(
+              {
+                method: "GET",
+                path: `/api/grist/environments/${encodeURIComponent(input.name)}/checkpoints`,
+                query: { location: input["location"] },
+                successStatus: 200,
+                declaredStatuses: [400, 401, 404],
+                empty: false,
+              },
+              requestOptions,
+            ),
+          restore: (input: GristEnvironmentCheckpointRestoreInput, requestOptions?: RequestOptions) =>
+            request<GristEnvironmentCheckpointRestoreOutput>(
+              {
+                method: "POST",
+                path: `/api/grist/environments/restore`,
+                query: { location: input["location"] },
+                body: { name: input["name"], checkpointID: input["checkpointID"], force: input["force"] },
+                successStatus: 200,
+                declaredStatuses: [400, 401, 404],
+                empty: false,
+              },
+              requestOptions,
+            ),
+        },
       },
       conversation: {
         list: (input?: GristConversationListInput, requestOptions?: RequestOptions) =>

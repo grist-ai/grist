@@ -275,6 +275,12 @@ import type {
   GristEnvironmentCreateOutput,
   GristEnvironmentRemoveInput,
   GristEnvironmentRemoveOutput,
+  GristEnvironmentCheckpointCreateInput,
+  GristEnvironmentCheckpointCreateOutput,
+  GristEnvironmentCheckpointListInput,
+  GristEnvironmentCheckpointListOutput,
+  GristEnvironmentCheckpointRestoreInput,
+  GristEnvironmentCheckpointRestoreOutput,
   GristConversationListInput,
   GristConversationListOutput,
   GristConversationCreateInput,
@@ -1647,6 +1653,33 @@ const EndpointGristEnvironmentRemove = (raw: RawClient["server.grist"]) => (inpu
     }).pipe(Effect.mapError(mapClientError)),
   )
 
+const EndpointGristEnvironmentCheckpointCreate =
+  (raw: RawClient["server.grist"]) => (input: GristEnvironmentCheckpointCreateInput) =>
+    preserveEffect<GristEnvironmentCheckpointCreateOutput>()(
+      raw["grist.environment.checkpoint.create"]({
+        query: { location: input["location"] },
+        payload: { name: input["name"], message: input["message"], sessionID: input["sessionID"] },
+      }).pipe(Effect.mapError(mapClientError)),
+    )
+
+const EndpointGristEnvironmentCheckpointList =
+  (raw: RawClient["server.grist"]) => (input: GristEnvironmentCheckpointListInput) =>
+    preserveEffect<GristEnvironmentCheckpointListOutput>()(
+      raw["grist.environment.checkpoint.list"]({
+        params: { name: input["name"] },
+        query: { location: input["location"] },
+      }).pipe(Effect.mapError(mapClientError)),
+    )
+
+const EndpointGristEnvironmentCheckpointRestore =
+  (raw: RawClient["server.grist"]) => (input: GristEnvironmentCheckpointRestoreInput) =>
+    preserveEffect<GristEnvironmentCheckpointRestoreOutput>()(
+      raw["grist.environment.checkpoint.restore"]({
+        query: { location: input["location"] },
+        payload: { name: input["name"], checkpointID: input["checkpointID"], force: input["force"] },
+      }).pipe(Effect.mapError(mapClientError)),
+    )
+
 const EndpointGristConversationList = (raw: RawClient["server.grist"]) => (input?: GristConversationListInput) =>
   preserveEffect<GristConversationListOutput>()(
     raw["grist.conversation.list"]({ query: { location: input?.["location"] } }).pipe(Effect.mapError(mapClientError)),
@@ -1674,6 +1707,11 @@ const adaptGroupGrist = (raw: RawClient["server.grist"]) => ({
     list: EndpointGristEnvironmentList(raw),
     create: EndpointGristEnvironmentCreate(raw),
     remove: EndpointGristEnvironmentRemove(raw),
+    checkpoint: {
+      create: EndpointGristEnvironmentCheckpointCreate(raw),
+      list: EndpointGristEnvironmentCheckpointList(raw),
+      restore: EndpointGristEnvironmentCheckpointRestore(raw),
+    },
   },
   conversation: {
     list: EndpointGristConversationList(raw),
