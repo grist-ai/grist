@@ -11,8 +11,11 @@ import { AbsolutePath } from "@opencode/core/schema"
 import { Bus } from "@opencode/core/bus"
 import { Database } from "@opencode/core/database/database"
 import { Project } from "@opencode/core/project"
-import { ConversationRegistry } from "@opencode/core/conversation/registry"
+import { ConversationRegistry, groupedID } from "@opencode/core/conversation/registry"
+import { SessionTable } from "@opencode/core/session/sql"
+import { ProjectTable } from "@opencode/core/project/sql"
 import { Conversation } from "@opencode/schema/conversation"
+import { Session } from "@opencode/schema/session"
 import { initRepo } from "./fixture/git"
 import { offlineModels } from "./fixture/models"
 import { tmpdirScoped } from "./fixture/tmpdir"
@@ -96,6 +99,43 @@ describe("ConversationRegistry", () => {
         registry.create({ projectID: Project.ID.make("prj_00000000000000000000000000") }),
       )
       expect(failureTag(exit)).toBe("Project.NotFoundError")
+    }),
+  )
+
+  it.live("grouped conversations are scoped to their project", () =>
+    Effect.gen(function* () {
+      const first = yield* setup()
+      // A second project row seeded directly: two fixture repos created in
+      // the same second share a root commit, hence a project id, so a
+      // second resolved project cannot be told apart from the first here.
+      const otherID = Project.ID.make("prj_00000000000000000000000001")
+      yield* Database.Service.use(({ db }) =>
+        db
+          .insert(ProjectTable)
+          .values({ id: otherID, worktree: first.directory, sandboxes: [] })
+          .run()
+          .pipe(Effect.orDie),
+      )
+      const seed = (projectID: Project.ID) =>
+        Effect.gen(function* () {
+          const id = Session.ID.create()
+          yield* Database.Service.use(({ db }) =>
+            db
+              .insert(SessionTable)
+              .values({ id, project_id: projectID, slug: "seed", directory: first.directory, version: "0" })
+              .run()
+              .pipe(Effect.orDie),
+          )
+          return id
+        })
+      const firstSessionID = yield* seed(first.projectID)
+      yield* seed(otherID)
+      const registry = yield* ConversationRegistry.Service
+      const firstList = yield* registry.list({ projectID: first.projectID })
+      expect(firstList.map((entry) => entry.id)).toEqual([groupedID(firstSessionID)])
+      const secondList = yield* registry.list({ projectID: otherID })
+      expect(secondList).toHaveLength(1)
+      expect(secondList[0].id).not.toBe(groupedID(firstSessionID))
     }),
   )
 })

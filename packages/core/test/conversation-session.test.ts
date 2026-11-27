@@ -1,7 +1,7 @@
-import { describe, expect } from "bun:test"
+import { describe, expect, setSystemTime } from "bun:test"
 import path from "path"
 import { eq } from "drizzle-orm"
-import { Effect } from "effect"
+import { DateTime, Effect } from "effect"
 import { AppNodeBuilder } from "@opencode/core/effect/app-node-builder"
 import { LayerNode } from "@opencode/util/effect/layer-node"
 import { Bus } from "@opencode/core/bus"
@@ -14,7 +14,8 @@ import { SessionExecution } from "@opencode/core/session/execution"
 import { SessionProjector } from "@opencode/core/session/projector"
 import { SessionStore } from "@opencode/core/session/store"
 import { SessionTable } from "@opencode/core/session/sql"
-import { ConversationRegistry } from "@opencode/core/conversation/registry"
+import { ConversationRegistry, groupedID } from "@opencode/core/conversation/registry"
+import { ConversationTable } from "@opencode/core/conversation/sql"
 import { initGit } from "./fixture/git"
 import { offlineModels } from "./fixture/models"
 import { tmpdirScoped } from "./fixture/tmpdir"
@@ -126,4 +127,146 @@ describe("Session conversation association", () => {
       }),
     ),
   )
+})
+
+const snapshotRows = Database.Service.use(({ db }) =>
+  Effect.gen(function* () {
+    const sessions = yield* db.select().from(SessionTable).all().pipe(Effect.orDie)
+    const conversations = yield* db.select().from(ConversationTable).all().pipe(Effect.orDie)
+    return { sessions, conversations }
+  }),
+)
+
+const setSessionTitle = (sessionID: Session.Info["id"], title: string) =>
+  Database.Service.use(({ db }) =>
+    db.update(SessionTable).set({ title }).where(eq(SessionTable.id, sessionID)).run().pipe(Effect.orDie),
+  )
+
+describe("Conversation grouping (S-CONV2)", () => {
+  it.live("an unlinked session appears in list under its auto-created conversation", () =>
+    withRepo((location) =>
+      Effect.gen(function* () {
+        const projects = yield* Project.Service
+        const project = yield* projects.resolve(location.directory)
+        const sessions = yield* Session.Service
+        const session = yield* sessions.create({ location })
+        yield* setSessionTitle(session.id, "Fix the parser")
+        const conversations = yield* ConversationRegistry.Service
+        const list = yield* conversations.list({ projectID: project.id })
+        const grouped = list.find((entry) => entry.id === groupedID(session.id))
+        expect(grouped).toBeDefined()
+        expect(grouped?.projectID).toBe(project.id)
+        expect(grouped?.title).toBe("Fix the parser")
+        expect(grouped?.status).toBe("active")
+        expect(grouped?.sessionIDs).toEqual([session.id])
+        expect(grouped && DateTime.toEpochMillis(grouped.time.created)).toBe(
+          DateTime.toEpochMillis(session.time.created),
+        )
+      }),
+    ),
+  )
+
+  it.live("get resolves an auto-created conversation id and nothing else changes", () =>
+    withRepo((location) =>
+      Effect.gen(function* () {
+        const projects = yield* Project.Service
+        const project = yield* projects.resolve(location.directory)
+        const sessions = yield* Session.Service
+        const session = yield* sessions.create({ location })
+        const conversations = yield* ConversationRegistry.Service
+        const fetched = yield* conversations.get(groupedID(session.id))
+        expect(fetched?.sessionIDs).toEqual([session.id])
+        const listed = (yield* conversations.list({ projectID: project.id })).find(
+          (entry) => entry.id === groupedID(session.id),
+        )
+        expect(fetched).toEqual(listed)
+      }),
+    ),
+  )
+
+  it.live("grouping writes nothing: session and conversation rows are byte-identical across list and get", () =>
+    withRepo((location) =>
+      Effect.gen(function* () {
+        const projects = yield* Project.Service
+        const project = yield* projects.resolve(location.directory)
+        const conversations = yield* ConversationRegistry.Service
+        const stored = yield* conversations.create({ projectID: project.id, title: "stored" })
+        const sessions = yield* Session.Service
+        yield* sessions.create({ location, conversationID: stored.id })
+        const unlinked = yield* sessions.create({ location })
+        yield* sessions.create({ location, conversationID: groupedID(unlinked.id) })
+        const before = yield* snapshotRows
+        yield* conversations.list({ projectID: project.id })
+        yield* conversations.get(groupedID(unlinked.id))
+        yield* conversations.get(stored.id)
+        const after = yield* snapshotRows
+        expect(after).toEqual(before)
+        expect(after.conversations).toHaveLength(1)
+      }),
+    ),
+  )
+
+  it.live("stored conversations and grouped sessions merge in creation order", () =>
+    withRepo((location) =>
+      Effect.gen(function* () {
+        const projects = yield* Project.Service
+        const project = yield* projects.resolve(location.directory)
+        const conversations = yield* ConversationRegistry.Service
+        const sessions = yield* Session.Service
+        setSystemTime(new Date("2026-11-24T10:00:00.000Z"))
+        const stored = yield* conversations.create({ projectID: project.id, title: "stored" })
+        setSystemTime(new Date("2026-11-24T11:00:00.000Z"))
+        const unlinked = yield* sessions.create({ location })
+        setSystemTime(new Date("2026-11-24T12:00:00.000Z"))
+        const newer = yield* conversations.create({ projectID: project.id, title: "newer" })
+        setSystemTime()
+        const list = yield* conversations.list({ projectID: project.id })
+        expect(list.map((entry) => entry.id)).toEqual([newer.id, groupedID(unlinked.id), stored.id])
+      }),
+    ),
+  )
+
+  it.live("a session created into a grouped conversation joins its seed's group", () =>
+    withRepo((location) =>
+      Effect.gen(function* () {
+        const projects = yield* Project.Service
+        const project = yield* projects.resolve(location.directory)
+        const sessions = yield* Session.Service
+        const seed = yield* sessions.create({ location })
+        const continuation = yield* sessions.create({ location, conversationID: groupedID(seed.id) })
+        const conversations = yield* ConversationRegistry.Service
+        const list = yield* conversations.list({ projectID: project.id })
+        expect(list).toHaveLength(1)
+        expect(list[0].id).toBe(groupedID(seed.id))
+        expect(list[0].sessionIDs).toEqual([seed.id, continuation.id])
+        const fetched = yield* conversations.get(groupedID(seed.id))
+        expect(fetched?.sessionIDs).toEqual([seed.id, continuation.id])
+        // The group is still not a stored conversation.
+        expect((yield* snapshotRows).conversations).toHaveLength(0)
+      }),
+    ),
+  )
+
+  it.live("an archived unlinked session groups as an archived conversation", () =>
+    withRepo((location) =>
+      Effect.gen(function* () {
+        const projects = yield* Project.Service
+        const project = yield* projects.resolve(location.directory)
+        const sessions = yield* Session.Service
+        const session = yield* sessions.create({ location })
+        yield* Database.Service.use(({ db }) =>
+          db
+            .update(SessionTable)
+            .set({ time_archived: Date.now() })
+            .where(eq(SessionTable.id, session.id))
+            .run()
+            .pipe(Effect.orDie),
+        )
+        const conversations = yield* ConversationRegistry.Service
+        const list = yield* conversations.list({ projectID: project.id })
+        expect(list.find((entry) => entry.id === groupedID(session.id))?.status).toBe("archived")
+      }),
+    ),
+  )
+
 })
