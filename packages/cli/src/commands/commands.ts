@@ -427,6 +427,56 @@ const Root = Spec.make(typeof OPENCODE_CLI_NAME === "string" ? OPENCODE_CLI_NAME
             ),
           },
         }),
+        Spec.make("checkpoint", {
+          description:
+            "Checkpoint an environment: commit its working tree to its branch and record a hash manifest of the repo and its .grist state (the local environment records state without committing)",
+          params: {
+            ...ServerParams,
+            name: Argument.String("name").pipe(Argument.withDescription("Environment name to checkpoint")),
+            message: Flag.String("message").pipe(
+              Flag.withDescription("Checkpoint message (becomes the checkpoint commit's subject)"),
+              Flag.optional,
+            ),
+            session: Flag.String("session").pipe(
+              Flag.withDescription("Session id to link the checkpoint to (defaults to $OPENCODE_SESSION_ID)"),
+              Flag.optional,
+            ),
+            format: Flag.Literals("format", ["default", "json"]).pipe(
+              Flag.withDescription("Output format"),
+              Flag.withDefault("default"),
+            ),
+          },
+        }),
+        Spec.make("checkpoints", {
+          description: "List an environment's checkpoints, most recent first",
+          params: {
+            ...ServerParams,
+            name: Argument.String("name").pipe(Argument.withDescription("Environment name")),
+            format: Flag.Literals("format", ["table", "json"]).pipe(
+              Flag.withDescription("Output format"),
+              Flag.withDefault("table"),
+            ),
+          },
+        }),
+        Spec.make("restore", {
+          description:
+            "Restore an environment to a checkpoint, verified against the manifest hashes; refuses when the worktree holds changes that are not in the checkpoint unless --force is given",
+          params: {
+            ...ServerParams,
+            name: Argument.String("name").pipe(Argument.withDescription("Environment name to restore")),
+            checkpoint: Flag.String("checkpoint").pipe(
+              Flag.withDescription("Checkpoint id to restore (see: grist env checkpoints <name>)"),
+            ),
+            force: Flag.Boolean("force").pipe(
+              Flag.withDescription("Discard worktree changes that are not in the checkpoint"),
+              Flag.withDefault(false),
+            ),
+            format: Flag.Literals("format", ["default", "json"]).pipe(
+              Flag.withDescription("Output format"),
+              Flag.withDefault("default"),
+            ),
+          },
+        }),
       ],
     }),
     Spec.make("conversation", {
