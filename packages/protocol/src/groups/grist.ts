@@ -272,7 +272,7 @@ export const GristGroup = HttpApiGroup.make("server.grist")
           identifier: "grist.conversation.list",
           summary: "List conversations",
           description:
-            "All conversations for the requested location's project, most recently created first, with their linked session ids composed from the sessions' conversation links.",
+            "All conversations for the requested location's project, most recently created first, with their linked session ids composed from the sessions' conversation links. Sessions belonging to no stored conversation appear under auto-created one-session conversations, derived at read time (S-CONV2 grouping) — grouping never writes session or conversation rows.",
         }),
       ),
   )
@@ -306,7 +306,7 @@ export const GristGroup = HttpApiGroup.make("server.grist")
           identifier: "grist.conversation.show",
           summary: "Show conversation",
           description:
-            "One conversation with its posted stream — derived from the linked sessions via the thread-model classification, never stored — and the memory entries captured in those sessions.",
+            "One conversation with its posted stream — derived from the linked sessions via the thread-model classification, never stored — and the memory entries captured in those sessions. Auto-created (grouped) conversation ids resolve the same way.",
         }),
       ),
   )
