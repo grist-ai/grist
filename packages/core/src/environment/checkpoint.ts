@@ -633,6 +633,11 @@ const layer = Layer.effect(
                 (cause) => new OperationError({ message: `Failed to recreate worktree for ${input.name}: ${cause.message}` }),
               ),
             )
+          // The Git service adds worktrees detached; an environment's worktree
+          // lives on its branch (the registry invariant), so re-attach it —
+          // the reset below then moves the branch to the checkpoint commit.
+          if (environment.branch)
+            yield* gitOrFail(directory, ["checkout", "-q", environment.branch], "re-attaching the environment branch")
           yield* fs.makeDirectory(AbsolutePath.make(path.join(directory, ".grist")), { recursive: true }).pipe(Effect.orDie)
           notes.push(`worktree was missing and has been recreated on branch ${environment.branch ?? ""}`)
         }
