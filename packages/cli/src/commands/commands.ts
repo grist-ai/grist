@@ -716,6 +716,29 @@ const Root = Spec.make(typeof OPENCODE_CLI_NAME === "string" ? OPENCODE_CLI_NAME
           ),
           Flag.optional,
         ),
+        attempts: Flag.Int("attempts").pipe(
+          Flag.withSchema(Schema.Int.check(Schema.isGreaterThanOrEqualTo(1))),
+          Flag.withDescription(
+            "Run the task as N parallel attempts (max 5), one per fresh environment, at roughly N× the cost of one run. The first attempt whose checks pass wins: its environment and branch are kept, and only its trajectory distills into memory",
+          ),
+          Flag.optional,
+        ),
+        attemptKind: Flag.Literals("attempt-kind", ["worktree", "sandbox"]).pipe(
+          Flag.withDescription("Environment kind for --attempts (default: worktree)"),
+          Flag.withDefault("worktree"),
+        ),
+        verify: Flag.String("verify").pipe(
+          Flag.withDescription(
+            "Verification command for --attempts, run fresh in each attempt's worktree after its run; exit 0 wins. Default: the repo's test script, else its check script",
+          ),
+          Flag.optional,
+        ),
+        checkpoint: Flag.String("checkpoint").pipe(
+          Flag.withDescription(
+            "For --attempts: start every attempt from this checkpoint's commit (a checkpoint of the --env environment, or of local when --env is absent)",
+          ),
+          Flag.optional,
+        ),
         thinking: Flag.Boolean("thinking").pipe(Flag.withDescription("Show thinking blocks"), Flag.withDefault(false)),
         ...PermissionParams,
       },
