@@ -23,7 +23,7 @@ const handler = Effect.fn("cli.env.restore")(function* (
   process.stdout.write(
     `Restored environment ${result.environmentName} to checkpoint ${result.checkpointID}` +
       (result.commit ? ` at ${result.commit.slice(0, 12)}` : "") +
-      ` — verified ${result.filesChecked} files and ${result.stateFilesChecked} state files against the manifest` +
+      ` — verified ${result.filesChecked} files and ${result.stateFilesChecked} state file${result.stateFilesChecked === 1 ? "" : "s"} against the manifest` +
       EOL,
   )
   if (result.note) process.stdout.write(result.note + EOL)

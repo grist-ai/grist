@@ -29,7 +29,7 @@ const handler = Effect.fn("cli.env.checkpoint")(function* (
     `Checkpoint ${created.id} for environment ${created.environmentName}` +
       (created.commit ? ` at ${created.commit.slice(0, 12)}` : "") +
       (created.checkpointCommit ? " (new checkpoint commit)" : " (no new commit)") +
-      `: ${created.files.length} files, ${created.stateFiles.length} state files` +
+      `: ${created.files.length} files, ${created.stateFiles.length} state file${created.stateFiles.length === 1 ? "" : "s"}` +
       EOL,
   )
 })
