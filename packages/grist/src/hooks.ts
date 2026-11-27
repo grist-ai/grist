@@ -69,6 +69,7 @@ import {
   toolPartFromResult,
   type ToolPartLike,
 } from "./capture.js"
+import { deferSinkForAttempt } from "./attempt-capture.js"
 
 const toolHistory = new Map<string, ToolPartLike[]>()
 const primarySteps = new Map<string, number>()
@@ -130,8 +131,13 @@ function handleSessionEvent(
   // resolveSessionSink): this handler fires for every location hosted in
   // the process, and another project's learnings must never land here.
   if (mapped.outcome === "success" || mapped.outcome === "fail") {
-    void resolveSessionSink(ctx, sessionID, learningMemory).then((sink) => {
-      if (!sink) return
+    void resolveSessionSink(ctx, sessionID, learningMemory).then((resolved) => {
+      if (!resolved) return
+      // S-ENV3: a session running in an attempt worktree distills
+      // into the attempt's pending store, not shared memory — only
+      // the verified winner's records are ever promoted (see
+      // attempt-capture.ts). No marker, no change.
+      const sink = deferSinkForAttempt(resolved)
       void distillSessionFailures(sessionID, mapped.outcome === "success", sink).catch((error) =>
         gristWarn("[grist:learn] failure distillation failed", error),
       )
@@ -156,7 +162,18 @@ function handleSessionEvent(
  * project's learnings into another project's store (seen live 2026-10-31,
  * in both directions, before this resolution existed).
  */
-export type LearningSink = { store: MemoryStore; container: string; directory?: string }
+export type LearningSink = {
+  store: MemoryStore
+  container: string
+  directory?: string
+  /**
+   * S-ENV3: this sink belongs to a parallel-attempt session and its
+   * store is the attempt's pending store — distilled records are
+   * deferred for the verdict, never committed or queued for team
+   * sync. Set only by deferSinkForAttempt (attempt-capture.ts).
+   */
+  deferred?: boolean
+}
 
 const sinksByDirectory = new Map<string, LearningSink>()
 
@@ -247,7 +264,7 @@ async function distillSessionFailures(
       gristLog(
         `[grist:learn] negative memory stored session=${sessionID} tool=${candidate.metadata?.tool} id=${record.id}`,
       )
-      if (learningMemory) queueForTeamSync(learningMemory, record)
+      if (learningMemory && !learningMemory.deferred) queueForTeamSync(learningMemory, record)
     }
   }
 }
@@ -290,7 +307,7 @@ async function distillSessionSuccesses(sessionID: string, learningMemory?: Learn
     const record = await store.remember(candidate)
     if (record) {
       gristLog(`[grist:learn] verified-change memory stored session=${sessionID} id=${record.id}`)
-      if (learningMemory) queueForTeamSync(learningMemory, record)
+      if (learningMemory && !learningMemory.deferred) queueForTeamSync(learningMemory, record)
     }
   }
 }
