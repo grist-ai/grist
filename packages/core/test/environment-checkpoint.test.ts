@@ -80,10 +80,11 @@ const setupEnv = Effect.fnUntraced(function* (name: string) {
   const registry = yield* EnvironmentRegistry.Service
   const created = yield* registry.create({ projectID: base.projectID, name: Environment.Name.make(name), kind: "worktree" })
   if (!created.directory) throw new Error("worktree environment must record a directory")
-  yield* write(path.join(created.directory, "a.txt"), "alpha\n")
-  yield* write(path.join(created.directory, "sub", "b.txt"), "bravo\n")
-  yield* write(path.join(created.directory, ".grist", "memory.json"), MEMORY)
-  return { ...base, created, envDirectory: created.directory }
+  const envDirectory = created.directory
+  yield* write(path.join(envDirectory, "a.txt"), "alpha\n")
+  yield* write(path.join(envDirectory, "sub", "b.txt"), "bravo\n")
+  yield* write(path.join(envDirectory, ".grist", "memory.json"), MEMORY)
+  return { ...base, created, envDirectory }
 })
 
 describe("EnvironmentCheckpoint", () => {
@@ -136,9 +137,9 @@ describe("EnvironmentCheckpoint", () => {
       expect(first.checkpointCommit).toBe(true)
       const second = yield* checkpoints.create({ projectID, name: Environment.Name.make("beta") })
       expect(second.checkpointCommit).toBe(false)
-      expect(second.commit).toBe(first.commit)
+      expect(second.commit).toBe(first.commit!)
       const head = (yield* Effect.promise(() => $`git rev-parse HEAD`.cwd(directory).text())).trim()
-      expect(head).toBe(first.commit)
+      expect(head).toBe(first.commit!)
       const list = yield* checkpoints.list({ projectID, name: Environment.Name.make("beta") })
       expect(list.map((entry) => entry.id)).toEqual([second.id, first.id])
     }),
@@ -178,7 +179,7 @@ describe("EnvironmentCheckpoint", () => {
       expect(yield* Effect.promise(() => fs.stat(path.join(directory, "c.txt")).then(() => true, () => false))).toBe(false)
       expect(yield* read(path.join(directory, ".grist", "memory.json"))).toBe(MEMORY)
       const head = (yield* Effect.promise(() => $`git rev-parse HEAD`.cwd(directory).text())).trim()
-      expect(head).toBe(checkpoint.commit)
+      expect(head).toBe(checkpoint.commit!)
     }),
   )
 
@@ -204,7 +205,7 @@ describe("EnvironmentCheckpoint", () => {
       // The memory entry captured before the checkpoint is back in the journal, byte-for-byte.
       expect(yield* read(path.join(directory, ".grist", "memory.json"))).toBe(MEMORY)
       const current = yield* Effect.promise(() => $`git branch --show-current`.cwd(directory).text())
-      expect(current.trim()).toBe(created.branch)
+      expect(current.trim()).toBe(created.branch!)
       const restored = yield* registry.resolve({ projectID, name: "delta" })
       expect(restored.status).toBe("active")
     }),
@@ -286,7 +287,7 @@ describe("EnvironmentCheckpoint", () => {
       expect(yield* read(path.join(directory, "tracked.txt"))).toBe("version one\n")
       expect(yield* read(path.join(directory, ".grist", "memory.json"))).toBe(MEMORY)
       const head = (yield* Effect.promise(() => $`git rev-parse HEAD`.cwd(directory).text())).trim()
-      expect(head).toBe(checkpoint.commit)
+      expect(head).toBe(checkpoint.commit!)
     }),
   )
 })
