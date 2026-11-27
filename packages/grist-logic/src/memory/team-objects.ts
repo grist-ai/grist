@@ -61,6 +61,7 @@ const BODY_CAPS: Record<TeamObjectKind, number> = {
   skill: 32 * 1024,
   agent_definition: 32 * 1024,
   artifact: 64 * 1024,
+  workflow: 32 * 1024,
 }
 /** Slug rule, mirrored from the gateway's admission (TEAM_OBJECT_NAME). */
 const OBJECT_NAME = /^[a-z0-9][a-z0-9._-]{0,63}$/
@@ -231,8 +232,121 @@ function isPlainText(body: string): boolean {
   return true
 }
 
+function recordValue(value: unknown): Record<string, unknown> | undefined {
+  if (!value || typeof value !== "object" || Array.isArray(value)) return undefined
+  return value as Record<string, unknown>
+}
+
+function keysWithin(value: Record<string, unknown>, allowed: readonly string[]): boolean {
+  return Object.keys(value).every((key) => allowed.includes(key))
+}
+
+function shortText(value: unknown, max: number): boolean {
+  if (typeof value !== "string") return false
+  const trimmed = value.trim()
+  return trimmed.length > 0 && trimmed.length <= max
+}
+
+function workflowScheduleValid(value: unknown): boolean {
+  const schedule = recordValue(value)
+  if (!schedule) return false
+  if (schedule.kind === "interval") {
+    if (!keysWithin(schedule, ["kind", "everyMinutes"])) return false
+    const every = schedule.everyMinutes
+    return typeof every === "number" && Number.isInteger(every) && every >= 1 && every <= 525_600
+  }
+  if (schedule.kind === "daily" || schedule.kind === "weekly") {
+    const allowed = schedule.kind === "daily" ? ["kind", "at"] : ["kind", "weekday", "at"]
+    if (!keysWithin(schedule, allowed)) return false
+    if (typeof schedule.at !== "string" || !/^([01][0-9]|2[0-3]):[0-5][0-9]$/.test(schedule.at)) {
+      return false
+    }
+    if (schedule.kind === "daily") return true
+    const weekday = schedule.weekday
+    return typeof weekday === "number" && Number.isInteger(weekday) && weekday >= 0 && weekday <= 6
+  }
+  return false
+}
+
+function workflowEnvelopeValid(value: unknown): boolean {
+  const envelope = recordValue(value)
+  if (!envelope) return false
+  const caps = [envelope.max_runs_per_day, envelope.max_spend_per_day_usd, envelope.max_spend_per_run_usd]
+  return caps.every((cap) => typeof cap === "number" && Number.isFinite(cap) && cap > 0)
+}
+
+/**
+ * Mirror of the gateway's workflow definition parser (grist-gateway
+ * `workflows.ts`, next-block spec §6.4): a JSON document, a trigger
+ * (a listener name, or an automation-shaped schedule), and steps of
+ * exactly two kinds — notify and run — with a closed key allowlist
+ * at every level, so control flow smuggled in as an unknown key
+ * (`if`, `loop`, `foreach`, …) is invalid on both sides of the wire.
+ * Kept deliberately in step with the gateway; the gateway remains
+ * the authority at push time (ceiling and enabling policy are its
+ * checks, against the store).
+ */
+function workflowDefinitionValid(body: string): boolean {
+  let parsed: unknown
+  try {
+    parsed = JSON.parse(body)
+  } catch {
+    return false
+  }
+  const definition = recordValue(parsed)
+  if (!definition) return false
+  if (!keysWithin(definition, ["version", "trigger", "steps", "enabled"])) return false
+  if (definition.version !== undefined && definition.version !== 1) return false
+  const trigger = recordValue(definition.trigger)
+  if (!trigger) return false
+  const triggerKeys = Object.keys(trigger)
+  if (triggerKeys.length === 1 && triggerKeys[0] === "listener") {
+    if (typeof trigger.listener !== "string" || !OBJECT_NAME.test(trigger.listener)) return false
+  } else if (triggerKeys.length === 1 && triggerKeys[0] === "schedule") {
+    if (!workflowScheduleValid(trigger.schedule)) return false
+  } else {
+    return false
+  }
+  if (!Array.isArray(definition.steps) || definition.steps.length === 0 || definition.steps.length > 20) {
+    return false
+  }
+  let sawRun = false
+  for (const raw of definition.steps) {
+    const step = recordValue(raw)
+    if (!step) return false
+    const keys = Object.keys(step)
+    if (keys.length !== 1) return false
+    if (keys[0] === "notify") {
+      const notify = recordValue(step.notify)
+      if (!notify || !keysWithin(notify, ["template", "when"])) return false
+      if (!shortText(notify.template, 8192)) return false
+      if (notify.when !== undefined && notify.when !== "outcome") return false
+      if (notify.when === "outcome" && !sawRun) return false
+    } else if (keys[0] === "run") {
+      const run = recordValue(step.run)
+      if (!run || !keysWithin(run, ["agent", "prompt_template", "environment", "envelope"])) {
+        return false
+      }
+      if (run.agent !== undefined && !shortText(run.agent, 256)) return false
+      if (run.environment !== undefined && !shortText(run.environment, 256)) return false
+      if (run.prompt_template !== undefined && !shortText(run.prompt_template, 8192)) return false
+      if (!workflowEnvelopeValid(run.envelope)) return false
+      sawRun = true
+    } else {
+      return false
+    }
+  }
+  if (definition.enabled !== undefined && typeof definition.enabled !== "boolean") return false
+  return true
+}
+
 export function validateTeamObject(object: TeamObjectWire): string | undefined {
-  if (object.kind !== "skill" && object.kind !== "agent_definition" && object.kind !== "artifact") {
+  if (
+    object.kind !== "skill" &&
+    object.kind !== "agent_definition" &&
+    object.kind !== "artifact" &&
+    object.kind !== "workflow"
+  ) {
     return "invalid_kind"
   }
   if (typeof object.container !== "string" || object.container.length === 0 || object.container.length > 256) {
@@ -271,6 +385,12 @@ export function validateTeamObject(object: TeamObjectWire): string | undefined {
       typeof declared === "string" && declared.trim() ? declared : frontmatter.fields.description
     if (!description || description.length > 1024) return "invalid_schema"
     return undefined
+  }
+  if (object.kind === "workflow") {
+    // The definition is the body, verbatim (next-block spec §6.4) —
+    // validated by the mirror parser above; envelope-vs-ceiling and
+    // enabling policy are the gateway's checks, not this side's.
+    return workflowDefinitionValid(object.body) ? undefined : "invalid_schema"
   }
   const tools = object.metadata.tools
   if (tools !== undefined) {
@@ -342,6 +462,32 @@ export function buildAgentDefinitionObject(input: {
     name: input.fallbackName,
     body: (frontmatter.present ? frontmatter.rest : input.content).trim(),
     metadata,
+    supersedes: input.supersedes ?? null,
+  }
+}
+
+/**
+ * Build a workflow object from a local workflow definition file
+ * (next-block spec §6.4, S-WF1): the body is the JSON document
+ * verbatim — like a listener's definition, there is no frontmatter
+ * format to parse — and the object takes the file's name. Whether
+ * the definition is valid is validateTeamObject's call (and the
+ * gateway's again at push); this builder only shapes the wire row.
+ */
+export function buildWorkflowObject(input: {
+  content: string
+  fallbackName: string
+  container: string
+  id: string
+  supersedes?: string | null
+}): TeamObjectWire {
+  return {
+    id: input.id,
+    kind: "workflow",
+    container: input.container,
+    name: input.fallbackName,
+    body: input.content,
+    metadata: {},
     supersedes: input.supersedes ?? null,
   }
 }

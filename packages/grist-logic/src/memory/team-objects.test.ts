@@ -7,6 +7,7 @@ import {
   buildAgentDefinitionObject,
   buildArtifactObject,
   buildSkillObject,
+  buildWorkflowObject,
   flushTeamObjectPushes,
   hashTeamObjectContent,
   publishTeamObject,
@@ -230,6 +231,97 @@ describe("local admission mirrors the gateway", () => {
     expect(state.objects.rejected.obj_bad?.reason).toBe("invalid_name")
     expect(state.objects.rejected.obj_secret?.reason).toBe("secret_detected")
     expect(gw.calls).toHaveLength(0)
+  })
+})
+
+describe("workflows (next-block spec §6.4, S-WF1)", () => {
+  const ENVELOPE = { max_runs_per_day: 5, max_spend_per_day_usd: 10, max_spend_per_run_usd: 2 }
+
+  function workflow(overrides?: Partial<TeamObjectWire>): TeamObjectWire {
+    return {
+      id: "wf_1",
+      kind: "workflow",
+      container: "repo-x",
+      name: "ci-triage",
+      body: JSON.stringify({
+        version: 1,
+        trigger: { listener: "ci-failure" },
+        steps: [
+          { notify: { template: "CI failed in {{repo}}." } },
+          { run: { prompt_template: "Fix it.", envelope: ENVELOPE } },
+          { notify: { template: "Run {{outcome}}.", when: "outcome" } },
+        ],
+        enabled: true,
+      }),
+      metadata: {},
+      supersedes: null,
+      ...overrides,
+    }
+  }
+
+  test("validateTeamObject mirrors the gateway's workflow admission", () => {
+    expect(validateTeamObject(workflow())).toBeUndefined()
+    expect(validateTeamObject(workflow({ body: "not json" }))).toBe("invalid_schema")
+    expect(
+      validateTeamObject(workflow({ body: JSON.stringify({ trigger: { listener: "x" }, steps: [{ shell: {} }] }) })),
+    ).toBe("invalid_schema")
+    // Control flow smuggled as an unknown key is a shape failure.
+    expect(
+      validateTeamObject(
+        workflow({
+          body: JSON.stringify({
+            version: 1,
+            trigger: { listener: "ci-failure" },
+            steps: [{ notify: { template: "x", loop: 2 } }],
+          }),
+        }),
+      ),
+    ).toBe("invalid_schema")
+    // A run step without its envelope cannot be admitted.
+    expect(
+      validateTeamObject(
+        workflow({
+          body: JSON.stringify({
+            version: 1,
+            trigger: { schedule: { kind: "daily", at: "09:00" } },
+            steps: [{ run: { prompt_template: "x" } }],
+          }),
+        }),
+      ),
+    ).toBe("invalid_schema")
+    // Schedule triggers reuse the automation shapes — and only those.
+    expect(
+      validateTeamObject(
+        workflow({
+          body: JSON.stringify({
+            version: 1,
+            trigger: { schedule: { kind: "weekly", weekday: 9, at: "09:00" } },
+            steps: [{ notify: { template: "x" } }],
+          }),
+        }),
+      ),
+    ).toBe("invalid_schema")
+    expect(validateTeamObject(workflow({ body: "x".repeat(32 * 1024 + 1) }))).toBe("oversize")
+  })
+
+  test("buildWorkflowObject carries the definition verbatim under the file's name", () => {
+    const content = JSON.stringify({ version: 1, trigger: { listener: "ci-failure" }, steps: [{ notify: { template: "x" } }] })
+    const object = buildWorkflowObject({
+      content,
+      fallbackName: "ci-triage",
+      container: "repo-x",
+      id: "wf_9",
+    })
+    expect(object).toEqual({
+      id: "wf_9",
+      kind: "workflow",
+      container: "repo-x",
+      name: "ci-triage",
+      body: content,
+      metadata: {},
+      supersedes: null,
+    })
+    expect(validateTeamObject(object)).toBeUndefined()
   })
 })
 

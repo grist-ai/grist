@@ -5,6 +5,7 @@ import { Effect, Option } from "effect"
 import {
   buildAgentDefinitionObject,
   buildSkillObject,
+  buildWorkflowObject,
   containerForDirectory,
   loadTeamSyncState,
   newTeamObjectId,
@@ -19,10 +20,11 @@ import { Runtime } from "../../../framework/runtime"
 
 /**
  * `grist team-objects publish <path>` — the v1 authoring path for the
- * team filesystem (filesystem spec v1 §6): read a local skill or agent
- * definition, validate it the way the gateway will, and push it as a
- * new version of its (container, kind, name) chain. Re-publishing an
- * edited file supersedes the last known head automatically.
+ * team filesystem (filesystem spec v1 §6): read a local skill, agent
+ * definition or workflow, validate it the way the gateway will, and
+ * push it as a new version of its (container, kind, name) chain.
+ * Re-publishing an edited file supersedes the last known head
+ * automatically.
  */
 export default Runtime.handler(Commands.commands["team-objects"].commands.publish, (input) =>
   Effect.promise(async () => {
@@ -52,6 +54,11 @@ export default Runtime.handler(Commands.commands["team-objects"].commands.publis
         } else if (["skills", "skill"].includes(path.basename(path.dirname(resolved)))) {
           inferred = "skill"
           fallbackName = path.basename(resolved).replace(/\.md$/, "")
+        } else if (resolved.endsWith(".json")) {
+          // A workflow definition is a JSON document (next-block spec
+          // §6.4); the object takes the file's name.
+          inferred = "workflow"
+          fallbackName = path.basename(resolved).replace(/\.json$/, "")
         } else {
           inferred = "agent_definition"
           fallbackName = path.basename(resolved).replace(/\.md$/, "")
@@ -77,7 +84,9 @@ export default Runtime.handler(Commands.commands["team-objects"].commands.publis
             fallbackName,
             description: Option.getOrUndefined(input.description),
           })
-        : buildAgentDefinitionObject({ ...shared, content, fallbackName })
+        : kind === "workflow"
+          ? buildWorkflowObject({ ...shared, content, fallbackName })
+          : buildAgentDefinitionObject({ ...shared, content, fallbackName })
 
     const invalid = validateTeamObject(object)
     if (invalid) return fail(`the gateway would reject this ${kind} (${invalid}) — fix the file and retry`)

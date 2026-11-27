@@ -118,6 +118,7 @@ export {
   TEAM_GLOBAL_CONTAINER,
   buildAgentDefinitionObject,
   buildSkillObject,
+  buildWorkflowObject,
   containerForDirectory,
   flushTeamObjectPushes,
   hashTeamObjectContent,
