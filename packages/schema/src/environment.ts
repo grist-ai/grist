@@ -1,7 +1,7 @@
 export * as Environment from "./environment.js"
 
 import { Schema } from "effect"
-import { EnvironmentID, LOCAL_ENVIRONMENT_ID } from "./environment-id.js"
+import { CheckpointID, EnvironmentID, LOCAL_ENVIRONMENT_ID } from "./environment-id.js"
 import { Project } from "./project.js"
 import { AbsolutePath, DateTimeUtcFromMillis, optional } from "./schema.js"
 
@@ -97,3 +97,96 @@ export interface RemoveInput extends Schema.Schema.Type<typeof RemoveInput> {}
 
 export const List = Schema.Array(Info).annotate({ identifier: "Environment.List" })
 export type List = typeof List.Type
+
+/** One tracked file in a checkpoint's inventory: its path in the repo and the git blob hash of its content. */
+export const CheckpointFile = Schema.Struct({
+  path: Schema.String,
+  /** Git blob hash of the file's content at checkpoint time. Gitlinks (submodules) record the commit hash. */
+  hash: Schema.String,
+  /** Git tree mode (e.g. `100644`, `100755`, `120000` for a symlink, `160000` for a gitlink). */
+  mode: Schema.String,
+}).annotate({ identifier: "Environment.CheckpointFile" })
+export interface CheckpointFile extends Schema.Schema.Type<typeof CheckpointFile> {}
+
+/** One file of `.grist/` state captured by a checkpoint, hashed so restore can verify byte-for-byte. */
+export const CheckpointStateFile = Schema.Struct({
+  /** Path relative to the environment's `.grist/` directory. */
+  path: Schema.String,
+  /** SHA-256 of the file's bytes. */
+  hash: Schema.String,
+  size: Schema.Number,
+}).annotate({ identifier: "Environment.CheckpointStateFile" })
+export interface CheckpointStateFile extends Schema.Schema.Type<typeof CheckpointStateFile> {}
+
+/**
+ * A checkpoint of an environment (spec §4.2, D10): a git commit on the
+ * environment's branch plus a manifest of content hashes. Never a filesystem
+ * image. The manifest itself is stored locally as a provenance-linked artifact
+ * under the project's `.grist/checkpoints/`; the gateway stores no environment
+ * records in v1 (§4.3), so this summary is what the API returns.
+ */
+export const Checkpoint = Schema.Struct({
+  id: CheckpointID,
+  environmentID: ID,
+  environmentName: Schema.String,
+  kind: Kind,
+  /** The environment's branch (worktree/sandbox kinds); the checkout's current branch for `local`, when on one. */
+  branch: optional(Schema.String),
+  /** The commit the checkpoint restores to: the checkpoint commit, or HEAD for `local` (which never commits). */
+  commit: optional(Schema.String),
+  /** True when taking this checkpoint created a commit on the environment's branch. Always false for `local`. */
+  checkpointCommit: Schema.Boolean,
+  message: optional(Schema.String),
+  /** The session the checkpoint was taken from, when taken inside one. */
+  sessionID: optional(Schema.String),
+  /**
+   * Reserved for a future remote sandbox backend's snapshot id (§4.4). The
+   * local backend holds no state of its own, so this is always null in v1.
+   */
+  backendSnapshotID: Schema.NullOr(Schema.String),
+  files: Schema.Array(CheckpointFile),
+  stateFiles: Schema.Array(CheckpointStateFile),
+  time: Schema.Struct({
+    created: DateTimeUtcFromMillis,
+  }),
+}).annotate({ identifier: "Environment.Checkpoint" })
+export interface Checkpoint extends Schema.Schema.Type<typeof Checkpoint> {}
+
+export const CheckpointCreateInput = Schema.Struct({
+  projectID: Project.ID,
+  name: Name,
+  message: optional(Schema.String),
+  sessionID: optional(Schema.String),
+}).annotate({ identifier: "Environment.CheckpointCreateInput" })
+export interface CheckpointCreateInput extends Schema.Schema.Type<typeof CheckpointCreateInput> {}
+
+export const CheckpointListInput = Schema.Struct({
+  projectID: Project.ID,
+  name: Name,
+}).annotate({ identifier: "Environment.CheckpointListInput" })
+export interface CheckpointListInput extends Schema.Schema.Type<typeof CheckpointListInput> {}
+
+export const CheckpointRestoreInput = Schema.Struct({
+  projectID: Project.ID,
+  name: Name,
+  checkpointID: CheckpointID,
+  force: Schema.Boolean,
+}).annotate({ identifier: "Environment.CheckpointRestoreInput" })
+export interface CheckpointRestoreInput extends Schema.Schema.Type<typeof CheckpointRestoreInput> {}
+
+/** The outcome of a verified restore: what was checked, and any honesty note the caller must surface. */
+export const CheckpointRestoreResult = Schema.Struct({
+  checkpointID: CheckpointID,
+  environmentName: Schema.String,
+  commit: optional(Schema.String),
+  /** Hash verification ran over every manifest entry and passed; a failed verification is an error, never a result. */
+  verified: Schema.Boolean,
+  filesChecked: Schema.Number,
+  stateFilesChecked: Schema.Number,
+  /** Present when the restore carries a caveat the user must see (e.g. `local` restores are best-effort). */
+  note: optional(Schema.String),
+}).annotate({ identifier: "Environment.CheckpointRestoreResult" })
+export interface CheckpointRestoreResult extends Schema.Schema.Type<typeof CheckpointRestoreResult> {}
+
+export const CheckpointList = Schema.Array(Checkpoint).annotate({ identifier: "Environment.CheckpointList" })
+export type CheckpointList = typeof CheckpointList.Type
