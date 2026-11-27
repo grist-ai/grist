@@ -77,6 +77,14 @@ export function generateInboxItemId(): string {
   return `gi_${randomCrockford(12)}`
 }
 
+/** Workflow execution IDs look like `gwf_` plus 12 Crockford chars.
+ * One id per firing of a workflow version, so the audit trail can
+ * name the exact execution — and, through the execution row, the
+ * exact workflow version — that ran (next-block spec §6.4, S-WF1). */
+export function generateWorkflowExecutionId(): string {
+  return `gwf_${randomCrockford(12)}`
+}
+
 /** Invite codes look like `grist-XXXX-XXXX`. */
 export function generateInviteCode(): string {
   const chars = randomCrockford(8)

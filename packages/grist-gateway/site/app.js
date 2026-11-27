@@ -1049,6 +1049,17 @@ function notificationText(note) {
       return `An unattended run is parked in your inbox (${p.source ?? "decision"} · ${p.boundary ?? "cross-boundary"}) and waits for a human decision.`
     case "inbox_item_resolved":
       return `An inbox item from an unattended run was ${p.state ?? "resolved"} (${p.source ?? "decision"} · ${p.boundary ?? "cross-boundary"}).`
+    case "workflow_notify":
+      // A workflow's notify step: the message IS the notification —
+      // the workflow author's own template, rendered with the
+      // execution's facts.
+      return p.message ?? `Workflow ${p.workflow_name ?? ""} sent a notification.`
+    case "workflow_run_completed":
+      return `A run from workflow ${p.workflow_name ?? ""} ${p.outcome ?? "completed"} (spend $${p.spend_usd ?? 0}).`
+    case "workflow_run_refused":
+      return `A run from workflow ${p.workflow_name ?? ""} was refused (${p.reason ?? "envelope"}).`
+    case "workflow_run_expired":
+      return `A queued run from workflow ${p.workflow_name ?? ""} expired before a runner claimed it.`
     default:
       return note.type
   }
@@ -1141,7 +1152,7 @@ async function loadTeam() {
  * every kind, fed by whichever list responses have landed — memory's
  * counts ride its list call, object kinds ride the objects list call.
  */
-const fsCounts = { memory: 0, skill: 0, agent_definition: 0, artifact: 0 }
+const fsCounts = { memory: 0, skill: 0, agent_definition: 0, artifact: 0, workflow: 0 }
 
 function renderFsSummary() {
   const plural = (n, one, many) => `${n} ${n === 1 ? one : many}`
@@ -1149,7 +1160,8 @@ function renderFsSummary() {
     `${plural(fsCounts.memory, "memory entry", "memory entries")} · ` +
     `${plural(fsCounts.skill, "skill", "skills")} · ` +
     `${plural(fsCounts.agent_definition, "agent definition", "agent definitions")} · ` +
-    `${plural(fsCounts.artifact, "artifact", "artifacts")}.`
+    `${plural(fsCounts.artifact, "artifact", "artifacts")} · ` +
+    `${plural(fsCounts.workflow, "workflow", "workflows")}.`
 }
 
 let teamMemoryLoad = 0
@@ -1243,17 +1255,20 @@ const FS_OBJECT_LABELS = {
   skill: "skill",
   agent_definition: "agent definition",
   artifact: "artifact",
+  workflow: "workflow",
 }
 const FS_OBJECT_TITLES = {
   skill: "Team skills",
   agent_definition: "Team agent definitions",
   artifact: "Team artifacts",
+  workflow: "Team workflows",
 }
 const FS_OBJECT_EMPTY = {
   skill: "No skills match. Team skills appear here as members publish them.",
   agent_definition:
     "No agent definitions match. Team definitions appear here as members publish them.",
   artifact: "No artifacts match. Artifacts appear here as members' harnesses capture run evidence.",
+  workflow: "No workflows match. Workflows appear here as members publish them.",
 }
 
 function setTeamFsKind(kind) {

@@ -39,6 +39,7 @@ import {
   parseListenerEnvelope,
   type ListenerSource,
 } from "./listeners.js"
+import { parseWorkflowDefinition, workflowRunEnvelopes } from "./workflows.js"
 import { findSecretKind } from "./secrets-scan.js"
 import { canonicalApiKey } from "./codes.js"
 import { parseMasterKey } from "./provider-keys.js"
@@ -198,6 +199,8 @@ const TEAM_OBJECT_BODY_CAPS: Record<TeamObjectKind, number> = {
   // Listener definitions are documents too (next-block spec §6.4: size
   // caps aligned with the other definition kinds).
   listener: 32 * 1024,
+  // Workflow definitions likewise (S-WF1).
+  workflow: 32 * 1024,
 }
 const TEAM_OBJECTS_PUSH_MAX_BYTES = 4 * 1024 * 1024
 const TEAM_OBJECT_NAME = /^[a-z0-9][a-z0-9._-]{0,63}$/
@@ -206,6 +209,7 @@ const TEAM_OBJECT_KINDS: readonly TeamObjectKind[] = [
   "agent_definition",
   "artifact",
   "listener",
+  "workflow",
 ]
 /**
  * Webhook intake (next-block spec §6.1): deliveries are capped at 1 MB
@@ -1413,7 +1417,9 @@ export function createGateway(opts: GatewayOptions = {}) {
           ? agentDefinitionSchemaError(metadata)
           : kind === "artifact"
             ? artifactSchemaError(body, metadata)
-            : listenerSchemaError(body)
+            : kind === "workflow"
+              ? workflowSchemaError(body)
+              : listenerSchemaError(body)
     if (schemaError) return fail(schemaError, container)
     return { ok: true, input: { id, kind, container, name, body, metadata, supersedes } }
   }
@@ -1538,6 +1544,40 @@ export function createGateway(opts: GatewayOptions = {}) {
             }
           }
           if (definition.enabled && !ceiling) {
+            return { id: parsed.input.id, result: "rejected" as const, reason: "ceiling_required" }
+          }
+          if (definition.enabled && invite.keyId !== null) {
+            return {
+              id: parsed.input.id,
+              result: "rejected" as const,
+              reason: "enabling_requires_account_auth",
+            }
+          }
+        }
+        if (parsed.input.kind === "workflow") {
+          // Workflow policy (next-block spec §6.4, D15/D16) mirrors the
+          // listener's, with one honest difference: the envelope lives
+          // on each run step, so every run step's envelope must fit
+          // the team ceiling, and the ceiling requirement binds only
+          // workflows that can spend — an enabled notify-only workflow
+          // queues nothing and needs no ceiling. Enabling itself is
+          // account-holder-only for every workflow, exactly as for
+          // listeners (§6.5): a delegated key may propose, a human's
+          // publish makes it live.
+          const definition = parseWorkflowDefinition(parsed.input.body)
+          if (!definition) {
+            return { id: parsed.input.id, result: "rejected" as const, reason: "invalid_schema" }
+          }
+          const envelopes = workflowRunEnvelopes(definition)
+          const ceiling = store.getListenerCeiling(mine.team.id)
+          if (ceiling && envelopes.some((envelope) => envelopeExceedsCeiling(envelope, ceiling))) {
+            return {
+              id: parsed.input.id,
+              result: "rejected" as const,
+              reason: "envelope_exceeds_ceiling",
+            }
+          }
+          if (definition.enabled && envelopes.length > 0 && !ceiling) {
             return { id: parsed.input.id, result: "rejected" as const, reason: "ceiling_required" }
           }
           if (definition.enabled && invite.keyId !== null) {
@@ -1701,6 +1741,7 @@ export function createGateway(opts: GatewayOptions = {}) {
     )
     let queued = 0
     const requestIds: string[] = []
+    const firedListeners: TeamObjectRow[] = []
     let sawTriggerMatch = false
     let sawCreatorGone = false
     for (const row of heads) {
@@ -1736,6 +1777,7 @@ export function createGateway(opts: GatewayOptions = {}) {
       })
       queued += 1
       requestIds.push(request.id)
+      firedListeners.push(row)
     }
     if (queued === 0) {
       const reason = sawCreatorGone
@@ -1746,7 +1788,51 @@ export function createGateway(opts: GatewayOptions = {}) {
       drop(reason)
       return json(200, { ok: true, queued: 0 })
     }
-    return json(200, { ok: true, queued, request_ids: requestIds })
+    // Workflows bound to a listener that just fired (S-WF1, spec
+    // §6.4): a workflow composes with a listener by naming it — the
+    // listener owns intake and matching, the workflow owns the step
+    // chain the event sets in motion. Only listeners that actually
+    // queued count: a disabled or creator-less listener fires
+    // nothing, including through a workflow. A workflow binds within
+    // its own container, the same scoping its objects live under.
+    let workflowsFired = 0
+    if (firedListeners.length > 0) {
+      const workflowHeads = store.listTeamObjects(
+        teamId,
+        { uid: "webhook" },
+        { kind: "workflow", headOnly: true, limit: 200 },
+      )
+      const summary = listenerEventSummary(event)
+      for (const workflow of workflowHeads) {
+        if (workflow.status !== "active") continue
+        const definition = parseWorkflowDefinition(workflow.body)
+        if (!definition || !definition.enabled) continue
+        const boundName = "listener" in definition.trigger ? definition.trigger.listener : undefined
+        if (!boundName) continue
+        const bound = firedListeners.find(
+          (row) => row.name === boundName && row.container === workflow.container,
+        )
+        if (!bound) continue
+        // The workflow's author is re-read like a listener's creator:
+        // a departed author's workflow fires nothing.
+        const authorTeam = store.getTeamForUser(workflow.author_uid)
+        if (!authorTeam || authorTeam.team.id !== teamId) continue
+        store.fireWorkflow({
+          teamId,
+          workflow,
+          triggerKind: "listener",
+          triggerFacts: { ...summary, workflow: workflow.name },
+          requestTtlMs: listenerRequestTtlMs,
+        })
+        workflowsFired += 1
+      }
+    }
+    return json(200, {
+      ok: true,
+      queued,
+      request_ids: requestIds,
+      ...(workflowsFired > 0 ? { workflows_fired: workflowsFired } : {}),
+    })
   }
 
   /**
@@ -1846,6 +1932,7 @@ export function createGateway(opts: GatewayOptions = {}) {
         outcome,
         sessionId: typeof body?.session_id === "string" ? body.session_id : undefined,
         error: typeof body?.error === "string" ? body.error : undefined,
+        requestTtlMs: listenerRequestTtlMs,
       })
       if (result.status === "not_found") return json(404, { error: "request not found" })
       if (result.status === "not_claimant") {
@@ -2601,6 +2688,18 @@ function listenerSchemaError(body: string): string | undefined {
 }
 
 /**
+ * Workflow admission (next-block spec §6.4, S-WF1): the body is the
+ * definition — a JSON document with a trigger and the two step kinds.
+ * The parser is strict about keys, so control flow smuggled in as an
+ * unknown key (`if`, `loop`, `foreach`, …) is a shape failure here,
+ * never a silently ignored no-op. Envelope/ceiling and enabling
+ * policy live in the push handler, like the listener's.
+ */
+function workflowSchemaError(body: string): string | undefined {
+  return parseWorkflowDefinition(body) ? undefined : "invalid_schema"
+}
+
+/**
  * Plain text: no C0 control characters other than tab, newline, form
  * feed, and carriage return; no DEL; and no U+FFFD — the mark of binary
  * data forced through a UTF-8 decode.
@@ -3014,6 +3113,12 @@ function publicListenerRunRequest(row: ListenerRunRequestRow) {
     envelope: JSON.parse(row.envelope) as Record<string, unknown>,
     state: row.state,
     spend_usd: row.spend_usd,
+    // Workflow origin (S-WF1): present when a workflow run step
+    // queued this request, so a runner/dashboard can attribute the
+    // run to its execution and the exact workflow version.
+    workflow_execution_id: row.workflow_execution_id,
+    workflow_id: row.workflow_id,
+    workflow_name: row.workflow_name,
     created_at: row.created_at,
     updated_at: row.updated_at,
     expires_at: row.expires_at,

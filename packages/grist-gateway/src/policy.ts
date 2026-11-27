@@ -132,6 +132,33 @@ export function runInboxExpirySweep(
   return { expired: rows.length }
 }
 
+export const DEFAULT_WORKFLOW_REQUEST_TTL_MS = 72 * 3_600_000
+
+/** The queue TTL a workflow run step's request carries — the same
+ * knob as the listener queue's (GRIST_LISTENER_REQUEST_TTL_MS),
+ * since workflow requests ride that queue (S-WF1). */
+export function workflowRequestTtlMs(
+  env: Record<string, string | undefined> = process.env,
+): number {
+  const parsed = Number(env.GRIST_LISTENER_REQUEST_TTL_MS)
+  return Number.isFinite(parsed) && parsed > 0 ? parsed : DEFAULT_WORKFLOW_REQUEST_TTL_MS
+}
+
+/** Run one workflow schedule pass now (S-WF1): every enabled
+ * schedule-triggered workflow whose automations-shaped schedule has
+ * come due fires — notify steps execute, run steps queue for a
+ * runner. Rides the same in-process timer as the other sweeps. */
+export function runWorkflowScheduleSweep(
+  store: GatewayStore,
+  opts?: { now?: number; requestTtlMs?: number },
+): { fired: number } {
+  const rows = store.fireDueWorkflowSchedules({
+    now: opts?.now ?? Date.now(),
+    requestTtlMs: opts?.requestTtlMs ?? workflowRequestTtlMs(),
+  })
+  return { fired: rows.length }
+}
+
 /** Run one sweep now. Unset knobs fall back to the env configuration. */
 export function runTeamMemoryPolicySweep(
   store: GatewayStore,
@@ -176,13 +203,15 @@ export function startTeamMemoryPolicy(
       const listeners = runListenerExpirySweep(store)
       const leases = runListenerClaimLeaseSweep(store)
       const inbox = runInboxExpirySweep(store)
+      const workflows = runWorkflowScheduleSweep(store)
       console.info(
         `[grist-gateway] team memory policy sweep: ${teams.length} team(s), ` +
           `merged ${totals.merged}, flagged ${totals.flagged}, ` +
           `decayed ${totals.decayed}, archived ${totals.archived}; ` +
           `objects archived ${objects.totals.archived}, objects flagged ${objects.totals.flagged}; ` +
           `listener requests expired ${listeners.expired}, claims requeued ${leases.requeued}, ` +
-          `stale claims expired ${leases.expired}; inbox items expired ${inbox.expired}`,
+          `stale claims expired ${leases.expired}; inbox items expired ${inbox.expired}; ` +
+          `workflows fired ${workflows.fired}`,
       )
     } catch (error) {
       console.error("[grist-gateway] team memory policy sweep failed", error)

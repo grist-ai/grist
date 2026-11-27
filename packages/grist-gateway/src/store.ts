@@ -1,4 +1,5 @@
 import { Database } from "bun:sqlite"
+import { createHash } from "node:crypto"
 import type { OperatingMode } from "@grist-ai/logic"
 import type { Rung } from "@grist-ai/logic"
 import type { ByokProvider } from "./providers.js"
@@ -24,9 +25,16 @@ import {
   generateRunRequestId,
   generateTeamId,
   generateUserId,
+  generateWorkflowExecutionId,
   hashApiKey,
 } from "./codes.js"
 import { parseListenerDefinition, parseListenerEnvelope } from "./listeners.js"
+import {
+  parseWorkflowDefinition,
+  renderWorkflowTemplate,
+  workflowScheduleDue,
+  type WorkflowDefinition,
+} from "./workflows.js"
 
 export type AccountRow = {
   firebase_uid: string
@@ -197,7 +205,12 @@ export type TeamObjectDreamingRun = TeamObjectPolicyCounts & { at: number }
  * plus `listener` (next-block spec §6.4 — a definition kind like the
  * others: versioned, admitted, audited; the gateway's webhook intake
  * evaluates the chain heads). Memory never lands in `team_objects`. */
-export type TeamObjectKind = "skill" | "agent_definition" | "artifact" | "listener"
+export type TeamObjectKind =
+  | "skill"
+  | "agent_definition"
+  | "artifact"
+  | "listener"
+  | "workflow"
 
 export type TeamObjectStatus = "active" | "flagged" | "archived"
 
@@ -316,9 +329,50 @@ export type ListenerRunRequestRow = {
    * from the inbox (S-INBOX1): the claim check waives exactly that
    * one reason for this request; any other breach still parks. */
   approved_reason: string | null
+  /** Workflow origin (S-WF1): when this request was queued by a
+   * workflow run step, the execution it belongs to and the exact
+   * workflow version that queued it. `listener_id`/`listener_name`
+   * then carry the workflow's object id and name (the queue's
+   * definition columns are origin-generic), and claim/complete
+   * checks dispatch on these fields. Null for listener requests. */
+  workflow_execution_id: string | null
+  workflow_id: string | null
+  workflow_name: string | null
   created_at: number
   updated_at: number
   expires_at: number
+  completed_at: number | null
+}
+
+export type WorkflowExecutionState = "running" | "completed" | "failed" | "expired"
+
+/**
+ * One firing of a workflow (next-block spec §6.4, S-WF1). The row
+ * pins the EXACT workflow version that fired (`workflow_id` is the
+ * object row id, not just the name) so the audit trail can answer
+ * which version executed. Steps advance on this row: `step_index`
+ * is the step currently in flight (a run step waiting on
+ * `request_id`) or the next step to execute; `facts` is the JSON
+ * fact bag templates render from — trigger facts first, then each
+ * run step's outcome, spend and session. Tenancy is structural:
+ * every read is scoped by team_id.
+ */
+export type WorkflowExecutionRow = {
+  id: string
+  team_id: string
+  workflow_id: string
+  workflow_name: string
+  container: string
+  creator_uid: string
+  creator_user_id: string | null
+  trigger_kind: "listener" | "schedule"
+  trigger_facts: string
+  state: WorkflowExecutionState
+  step_index: number
+  facts: string
+  request_id: string | null
+  created_at: number
+  updated_at: number
   completed_at: number | null
 }
 
@@ -731,6 +785,26 @@ export function openGatewayStore(filePath = ":memory:", opts?: { masterKey?: Buf
     );
     CREATE INDEX IF NOT EXISTS inbox_items_team_state
       ON inbox_items(team_id, state, created_at);
+    CREATE TABLE IF NOT EXISTS workflow_executions (
+      id TEXT PRIMARY KEY,
+      team_id TEXT NOT NULL,
+      workflow_id TEXT NOT NULL,
+      workflow_name TEXT NOT NULL,
+      container TEXT NOT NULL,
+      creator_uid TEXT NOT NULL,
+      creator_user_id TEXT,
+      trigger_kind TEXT NOT NULL,
+      trigger_facts TEXT NOT NULL,
+      state TEXT NOT NULL DEFAULT 'running',
+      step_index INTEGER NOT NULL DEFAULT 0,
+      facts TEXT NOT NULL,
+      request_id TEXT,
+      created_at INTEGER NOT NULL,
+      updated_at INTEGER NOT NULL,
+      completed_at INTEGER
+    );
+    CREATE INDEX IF NOT EXISTS workflow_executions_team_state
+      ON workflow_executions(team_id, state, created_at);
   `)
   // `CREATE TABLE IF NOT EXISTS` will not add the column to a database created
   // before per-key attribution existed, so backfill it in place.
@@ -774,6 +848,14 @@ export function openGatewayStore(filePath = ":memory:", opts?: { masterKey?: Buf
   }[]
   if (!listenerRequestColumns.some((column) => column.name === "approved_reason")) {
     db.exec("ALTER TABLE listener_run_requests ADD COLUMN approved_reason TEXT")
+  }
+  // Workflow origin columns (S-WF1): a run request queued by a
+  // workflow run step names its execution and the exact workflow
+  // version that queued it. Null for listener requests.
+  for (const column of ["workflow_execution_id", "workflow_id", "workflow_name"]) {
+    if (!listenerRequestColumns.some((existing) => existing.name === column)) {
+      db.exec(`ALTER TABLE listener_run_requests ADD COLUMN ${column} TEXT`)
+    }
   }
   // Public user IDs: the shareable handle teams add members by. Backfilled
   // for every account created before they existed, so an ID always resolves.
@@ -999,8 +1081,30 @@ export function openGatewayStore(filePath = ":memory:", opts?: { masterKey?: Buf
     `INSERT INTO listener_run_requests
        (id, team_id, listener_id, listener_name, creator_uid, creator_user_id, source,
         delivery_id, event_kind, event_summary, payload_digest, target, envelope, state,
-        claimed_by, spend_usd, created_at, updated_at, expires_at, completed_at)
-     VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 'queued', NULL, NULL, ?, ?, ?, NULL)`,
+        claimed_by, spend_usd, workflow_execution_id, workflow_id, workflow_name,
+        created_at, updated_at, expires_at, completed_at)
+     VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 'queued', NULL, NULL, ?, ?, ?, ?, ?, ?, NULL)`,
+  )
+  // Workflow executions (S-WF1): the firing record for one workflow
+  // version. Step advancement is a guarded UPDATE on the running row,
+  // like every other lifecycle here.
+  const insertWorkflowExecution = db.prepare(
+    `INSERT INTO workflow_executions
+       (id, team_id, workflow_id, workflow_name, container, creator_uid, creator_user_id,
+        trigger_kind, trigger_facts, state, step_index, facts, request_id,
+        created_at, updated_at, completed_at)
+     VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, 'running', 0, ?, NULL, ?, ?, NULL)`,
+  )
+  const selectWorkflowExecution = db.prepare(
+    `SELECT * FROM workflow_executions WHERE team_id = ? AND id = ?`,
+  )
+  const selectWorkflowExecutions = db.prepare(
+    `SELECT * FROM workflow_executions WHERE team_id = ? ORDER BY created_at DESC LIMIT ?`,
+  )
+  const updateWorkflowExecution = db.prepare(
+    `UPDATE workflow_executions
+     SET step_index = ?, facts = ?, request_id = ?, state = ?, completed_at = ?, updated_at = ?
+     WHERE team_id = ? AND id = ? AND state = 'running'`,
   )
   const selectListenerRunRequest = db.prepare(
     `SELECT * FROM listener_run_requests WHERE team_id = ? AND id = ?`,
@@ -1042,7 +1146,7 @@ export function openGatewayStore(filePath = ":memory:", opts?: { masterKey?: Buf
   )
   const countListenerClaimsForRequest = db.prepare(
     `SELECT COUNT(*) AS n FROM team_memory_audit
-     WHERE team_id = ? AND kind = 'listener' AND action = 'claimed' AND entry_id = ?`,
+     WHERE team_id = ? AND kind IN ('listener', 'workflow') AND action = 'claimed' AND entry_id = ?`,
   )
   // Inbox (S-INBOX1, D6 Option 2): every transition is state-guarded,
   // like the queue's — a decision lands exactly once, and a park moves
@@ -1182,6 +1286,271 @@ export function openGatewayStore(filePath = ":memory:", opts?: { masterKey?: Buf
     return tip
   }
 
+  /** The audit kind a queue row's lifecycle rows carry: workflow
+   * requests audit under `workflow`, listener requests under
+   * `listener` — one trail, origin-tagged (S-WF1). */
+  function queueAuditKind(row: ListenerRunRequestRow): "listener" | "workflow" {
+    return row.workflow_id ? "workflow" : "listener"
+  }
+
+  /**
+   * Queue one run request for a workflow run step (S-WF1). The
+   * request rides the listener runner queue unchanged — one claim
+   * path, one envelope check (spec §6.4) — with the workflow origin
+   * recorded on the row: `listener_id`/`listener_name` carry the
+   * workflow's object id and name, and the workflow columns name the
+   * execution and the exact workflow version. The event summary is
+   * the execution's accumulated facts, so the stock runner renders
+   * its prompt (and scopes by repo, for listener triggers) exactly
+   * as it does for a listener's request. There is no external
+   * payload; the digest covers the facts document itself.
+   */
+  function enqueueWorkflowRunRequest(
+    execution: WorkflowExecutionRow,
+    run: { agent?: string; prompt_template?: string; environment?: string; envelope: unknown },
+    facts: Record<string, unknown>,
+    now: number,
+    requestTtlMs: number,
+  ): ListenerRunRequestRow {
+    let id = generateRunRequestId()
+    while (selectListenerRunRequest.get(execution.team_id, id)) id = generateRunRequestId()
+    const target: Record<string, unknown> = {}
+    if (run.environment) target.environment = run.environment
+    if (run.agent) target.agent = run.agent
+    if (run.prompt_template) target.prompt_template = run.prompt_template
+    const eventKind = typeof facts.kind === "string" ? facts.kind : execution.trigger_kind
+    const summary = JSON.stringify(facts)
+    insertListenerRunRequest.run(
+      id,
+      execution.team_id,
+      execution.workflow_id,
+      execution.workflow_name,
+      execution.creator_uid,
+      execution.creator_user_id,
+      "workflow",
+      execution.id,
+      eventKind,
+      summary,
+      createHash("sha256").update(summary).digest("hex"),
+      JSON.stringify(target),
+      JSON.stringify(run.envelope),
+      execution.id,
+      execution.workflow_id,
+      execution.workflow_name,
+      now,
+      now,
+      now + requestTtlMs,
+    )
+    insertTeamMemoryAudit.run(
+      execution.team_id,
+      "workflow",
+      execution.creator_uid,
+      "queued",
+      id,
+      null,
+      now,
+    )
+    return selectListenerRunRequest.get(execution.team_id, id) as ListenerRunRequestRow
+  }
+
+  /**
+   * Advance an execution through its steps (S-WF1): notify steps
+   * execute in place — a `workflow_notify` notification to the
+   * workflow's creator carrying the rendered template, plus a
+   * `notified` audit row keyed on the execution (detail: the step
+   * index only; the rendered message is the creator's own template
+   * output and never lands on the shared trail). A run step queues
+   * its request and parks the execution at that step until the
+   * completion path resumes it. Steps always come from the FIRED
+   * version's definition, never the chain tip's — the tip governs
+   * liveness at claim time, the fired version governs what runs.
+   * Exhausting the steps completes the execution.
+   */
+  function advanceWorkflow(
+    execution: WorkflowExecutionRow,
+    definition: WorkflowDefinition,
+    now: number,
+    requestTtlMs: number,
+  ): ListenerRunRequestRow | undefined {
+    const facts = JSON.parse(execution.facts) as Record<string, unknown>
+    let index = execution.step_index
+    let queued: ListenerRunRequestRow | undefined
+    while (index < definition.steps.length) {
+      const step = definition.steps[index]
+      if (!step) break
+      if ("notify" in step) {
+        notify(execution.creator_uid, "workflow_notify", {
+          workflow_id: execution.workflow_id,
+          workflow_name: execution.workflow_name,
+          execution_id: execution.id,
+          message: renderWorkflowTemplate(step.notify.template, facts),
+        })
+        insertTeamMemoryAudit.run(
+          execution.team_id,
+          "workflow",
+          "gateway",
+          "notified",
+          execution.id,
+          JSON.stringify({ step: index }),
+          now,
+        )
+        index += 1
+        continue
+      }
+      queued = enqueueWorkflowRunRequest(execution, step.run, facts, now, requestTtlMs)
+      break
+    }
+    if (queued) {
+      updateWorkflowExecution.run(
+        index,
+        JSON.stringify(facts),
+        queued.id,
+        "running",
+        null,
+        now,
+        execution.team_id,
+        execution.id,
+      )
+      return queued
+    }
+    const detail: Record<string, unknown> = {}
+    if (typeof facts.outcome === "string") detail.outcome = facts.outcome
+    if (typeof facts.spend_usd === "number") detail.spend_usd = facts.spend_usd
+    updateWorkflowExecution.run(
+      index,
+      JSON.stringify(facts),
+      null,
+      "completed",
+      now,
+      now,
+      execution.team_id,
+      execution.id,
+    )
+    insertTeamMemoryAudit.run(
+      execution.team_id,
+      "workflow",
+      "gateway",
+      "completed",
+      execution.id,
+      JSON.stringify(detail),
+      now,
+    )
+    return undefined
+  }
+
+  /** End an execution whose run request died (claim refusal, park
+   * denial, lease expiry): the execution cannot advance without its
+   * request, and v1 has no branching that could route around it. */
+  function failWorkflowExecution(execution: WorkflowExecutionRow, reason: string, now: number) {
+    if (execution.state !== "running") return
+    updateWorkflowExecution.run(
+      execution.step_index,
+      execution.facts,
+      null,
+      "failed",
+      now,
+      now,
+      execution.team_id,
+      execution.id,
+    )
+    insertTeamMemoryAudit.run(
+      execution.team_id,
+      "workflow",
+      "gateway",
+      "failed",
+      execution.id,
+      reason,
+      now,
+    )
+  }
+
+  /** End an execution whose queued request outlived the queue TTL. */
+  function expireWorkflowExecution(execution: WorkflowExecutionRow, now: number) {
+    if (execution.state !== "running") return
+    updateWorkflowExecution.run(
+      execution.step_index,
+      execution.facts,
+      null,
+      "expired",
+      now,
+      now,
+      execution.team_id,
+      execution.id,
+    )
+    insertTeamMemoryAudit.run(
+      execution.team_id,
+      "workflow",
+      "gateway",
+      "expired",
+      execution.id,
+      "request_expired",
+      now,
+    )
+  }
+
+  /** The workflow execution a queue row belongs to, if any. */
+  function workflowExecutionFor(row: ListenerRunRequestRow): WorkflowExecutionRow | undefined {
+    if (!row.workflow_execution_id) return undefined
+    return selectWorkflowExecution.get(row.team_id, row.workflow_execution_id) as
+      | WorkflowExecutionRow
+      | undefined
+  }
+
+  /**
+   * Fire one workflow version (S-WF1): write the execution row and
+   * its `fired` audit row — keyed on the exact object row id, so the
+   * trail names the version that executed — then advance the steps.
+   * The execution runs as the workflow's author (the D14 rule the
+   * listener queue already follows). Returns undefined when the
+   * body no longer parses; callers admit on push, so this is a
+   * belt-and-braces guard, not an expected path.
+   */
+  function fireWorkflowExecution(input: {
+    teamId: string
+    workflow: TeamObjectRow
+    triggerKind: "listener" | "schedule"
+    triggerFacts: Record<string, unknown>
+    now: number
+    requestTtlMs: number
+  }): { execution: WorkflowExecutionRow; request?: ListenerRunRequestRow } | undefined {
+    const definition = parseWorkflowDefinition(input.workflow.body)
+    if (!definition) return undefined
+    let id = generateWorkflowExecutionId()
+    while (selectWorkflowExecution.get(input.teamId, id)) id = generateWorkflowExecutionId()
+    let request: ListenerRunRequestRow | undefined
+    let execution: WorkflowExecutionRow | undefined
+    db.transaction(() => {
+      insertWorkflowExecution.run(
+        id,
+        input.teamId,
+        input.workflow.id,
+        input.workflow.name,
+        input.workflow.container,
+        input.workflow.author_uid,
+        input.workflow.author_user_id,
+        input.triggerKind,
+        JSON.stringify(input.triggerFacts),
+        JSON.stringify(input.triggerFacts),
+        input.now,
+        input.now,
+      )
+      insertTeamMemoryAudit.run(
+        input.teamId,
+        "workflow",
+        input.workflow.author_uid,
+        "fired",
+        input.workflow.id,
+        null,
+        input.now,
+      )
+      const created = selectWorkflowExecution.get(input.teamId, id) as WorkflowExecutionRow
+      request = advanceWorkflow(created, definition, input.now, input.requestTtlMs)
+      execution = selectWorkflowExecution.get(input.teamId, id) as WorkflowExecutionRow
+    })()
+    if (!execution) throw new Error("workflow firing produced no execution")
+    return { execution, request }
+  }
+
   /**
    * Expire one queued request with its `expired` audit row and creator
    * notification (next-block spec §6.1: expiry is never silent). Shared
@@ -1190,12 +1559,21 @@ export function openGatewayStore(filePath = ":memory:", opts?: { masterKey?: Buf
    */
   function expireQueuedListenerRequest(row: ListenerRunRequestRow, now: number) {
     expireListenerRunRequest.run(now, row.team_id, row.id)
-    insertTeamMemoryAudit.run(row.team_id, "listener", "gateway", "expired", row.id, null, now)
-    notify(row.creator_uid, "listener_request_expired", {
+    insertTeamMemoryAudit.run(row.team_id, queueAuditKind(row), "gateway", "expired", row.id, null, now)
+    notify(row.creator_uid, row.workflow_id ? "workflow_run_expired" : "listener_request_expired", {
       request_id: row.id,
       listener_id: row.listener_id,
       listener_name: row.listener_name,
+      ...(row.workflow_id
+        ? {
+            workflow_id: row.workflow_id,
+            workflow_name: row.workflow_name,
+            execution_id: row.workflow_execution_id,
+          }
+        : {}),
     })
+    const execution = workflowExecutionFor(row)
+    if (execution) expireWorkflowExecution(execution, now)
   }
 
   /**
@@ -1272,13 +1650,30 @@ export function openGatewayStore(filePath = ":memory:", opts?: { masterKey?: Buf
    */
   function refuseParkedRequest(row: ListenerRunRequestRow, detail: string, now: number) {
     refuseParkedListenerRunRequest.run(now, row.team_id, row.id)
-    insertTeamMemoryAudit.run(row.team_id, "listener", "gateway", "refused_cap", row.id, detail, now)
-    notify(row.creator_uid, "listener_request_refused", {
+    insertTeamMemoryAudit.run(
+      row.team_id,
+      queueAuditKind(row),
+      "gateway",
+      "refused_cap",
+      row.id,
+      detail,
+      now,
+    )
+    notify(row.creator_uid, row.workflow_id ? "workflow_run_refused" : "listener_request_refused", {
       request_id: row.id,
       listener_id: row.listener_id,
       listener_name: row.listener_name,
       reason: detail,
+      ...(row.workflow_id
+        ? {
+            workflow_id: row.workflow_id,
+            workflow_name: row.workflow_name,
+            execution_id: row.workflow_execution_id,
+          }
+        : {}),
     })
+    const execution = workflowExecutionFor(row)
+    if (execution) failWorkflowExecution(execution, detail, now)
   }
 
   /**
@@ -1315,6 +1710,44 @@ export function openGatewayStore(filePath = ":memory:", opts?: { masterKey?: Buf
   }
 
   /**
+   * The workflow half of the claim decision (S-WF1): the same
+   * liveness rule as a listener's, read off the workflow's chain —
+   * the CURRENT head governs (a disabling version is the kill
+   * switch; a remove reads as removed), the creator must still
+   * belong to the team. Refusal reasons reuse the listener vocabulary
+   * verbatim: the runner and the dashboard already speak it, and the
+   * semantics are identical.
+   */
+  function workflowLivenessRefusal(row: ListenerRunRequestRow): ListenerRefusalReason | undefined {
+    if (!row.workflow_id) return "listener_removed"
+    const fired = selectTeamObjectById.get(row.team_id, row.workflow_id) as
+      | TeamObjectRow
+      | undefined
+    if (!fired) return "listener_removed"
+    const chain = selectTeamObjectChain.all(
+      row.team_id,
+      fired.container,
+      "workflow",
+      fired.name,
+    ) as TeamObjectRow[]
+    const tip = chainTip(chain)
+    if (!tip || tip.status !== "active") return "listener_removed"
+    const definition = parseWorkflowDefinition(tip.body)
+    if (!definition) return "listener_invalid"
+    if (!definition.enabled) return "listener_disabled"
+    const membership = selectMembership.get(row.creator_uid) as TeamMemberRow | undefined
+    if (!membership || membership.team_id !== row.team_id) return "creator_not_member"
+    const envelope = parseListenerEnvelope(JSON.parse(row.envelope) as unknown)
+    if (!envelope) return "listener_invalid"
+    return undefined
+  }
+
+  /** Liveness for either queue origin — the claim path's one door. */
+  function queueLivenessRefusal(row: ListenerRunRequestRow): ListenerRefusalReason | undefined {
+    return row.workflow_id ? workflowLivenessRefusal(row) : listenerLivenessRefusal(row)
+  }
+
+  /**
    * The envelope half of the claim decision (next-block spec §6.3):
    * undefined admits the claim, anything else is the cap the request
    * would breach. The numbers come from the envelope snapshot the
@@ -1331,14 +1764,19 @@ export function openGatewayStore(filePath = ":memory:", opts?: { masterKey?: Buf
     now: number,
     waiveReason?: string | null,
   ): ListenerRefusalReason | undefined {
-    const fired = selectTeamObjectById.get(row.team_id, row.listener_id) as
-      | TeamObjectRow
-      | undefined
+    // The envelope math is origin-generic (S-WF1): a workflow request
+    // counts against ITS workflow's chain, under its own audit kind,
+    // joined on its own origin column. The column/kind come from a
+    // closed set keyed on the row's origin — never from input.
+    const originKind = queueAuditKind(row)
+    const originColumn = row.workflow_id ? "workflow_id" : "listener_id"
+    const originId = row.workflow_id ?? row.listener_id
+    const fired = selectTeamObjectById.get(row.team_id, originId) as TeamObjectRow | undefined
     if (!fired) return undefined
     const chain = selectTeamObjectChain.all(
       row.team_id,
       fired.container,
-      "listener",
+      originKind,
       fired.name,
     ) as TeamObjectRow[]
     const envelope = parseListenerEnvelope(JSON.parse(row.envelope) as unknown)
@@ -1352,8 +1790,8 @@ export function openGatewayStore(filePath = ":memory:", opts?: { masterKey?: Buf
         .prepare(
           `SELECT COUNT(DISTINCT a.entry_id) AS n FROM team_memory_audit a
            JOIN listener_run_requests r ON r.id = a.entry_id AND r.team_id = a.team_id
-           WHERE a.team_id = ? AND a.kind = 'listener' AND a.action = 'claimed' AND a.at >= ?
-             AND r.listener_id IN (${marks})`,
+           WHERE a.team_id = ? AND a.kind = '${originKind}' AND a.action = 'claimed' AND a.at >= ?
+             AND r.${originColumn} IN (${marks})`,
         )
         .get(row.team_id, dayStart, ...chainIds) as { n: number }
     ).n
@@ -1365,7 +1803,7 @@ export function openGatewayStore(filePath = ":memory:", opts?: { masterKey?: Buf
         .prepare(
           `SELECT COALESCE(SUM(spend_usd), 0) AS total FROM listener_run_requests
            WHERE team_id = ? AND state = 'completed' AND completed_at >= ?
-             AND listener_id IN (${marks})`,
+             AND ${originColumn} IN (${marks})`,
         )
         .get(row.team_id, dayStart, ...chainIds) as { total: number }
     ).total
@@ -1373,7 +1811,7 @@ export function openGatewayStore(filePath = ":memory:", opts?: { masterKey?: Buf
       db
         .prepare(
           `SELECT COUNT(*) AS n FROM listener_run_requests
-           WHERE team_id = ? AND state = 'claimed' AND listener_id IN (${marks})`,
+           WHERE team_id = ? AND state = 'claimed' AND ${originColumn} IN (${marks})`,
         )
         .get(row.team_id, ...chainIds) as { n: number }
     ).n
@@ -2442,6 +2880,9 @@ export function openGatewayStore(filePath = ":memory:", opts?: { masterKey?: Buf
           input.payloadDigest,
           JSON.stringify(input.target),
           JSON.stringify(input.envelope),
+          null,
+          null,
+          null,
           at,
           at,
           input.expiresAt,
@@ -2514,6 +2955,110 @@ export function openGatewayStore(filePath = ":memory:", opts?: { masterKey?: Buf
     },
 
     /**
+     * Fire a workflow version now (S-WF1): the webhook intake calls
+     * this when a listener the workflow binds to fires. The caller
+     * has already established that the workflow's current version is
+     * enabled and its author still belongs to the team.
+     */
+    fireWorkflow(input: {
+      teamId: string
+      workflow: TeamObjectRow
+      triggerKind: "listener" | "schedule"
+      triggerFacts: Record<string, unknown>
+      now?: number
+      requestTtlMs: number
+    }): { execution: WorkflowExecutionRow; request?: ListenerRunRequestRow } {
+      const result = fireWorkflowExecution({
+        ...input,
+        now: input.now ?? Date.now(),
+      })
+      if (!result) throw new Error("fireWorkflow called with an unparseable workflow body")
+      return result
+    },
+
+    /** One workflow execution by id, tenancy-scoped. */
+    getWorkflowExecution(teamId: string, executionId: string): WorkflowExecutionRow | undefined {
+      return selectWorkflowExecution.get(teamId, executionId) as WorkflowExecutionRow | undefined
+    },
+
+    /** A team's workflow executions, newest first. */
+    listWorkflowExecutions(teamId: string, limit = 100): WorkflowExecutionRow[] {
+      const bounded = Math.min(200, Math.max(1, Math.floor(limit)))
+      return selectWorkflowExecutions.all(teamId, bounded) as WorkflowExecutionRow[]
+    },
+
+    /**
+     * Fire every due schedule-triggered workflow (S-WF1), driven by
+     * the policy timer like the listener sweeps. A workflow is due
+     * when its chain head is active, parses, says `enabled: true`,
+     * carries a schedule trigger, its author still belongs to the
+     * team, and the automations due rule says the schedule has come
+     * round since the last firing. Last-fired times live in one
+     * settings row per team, keyed by chain (container + name) — the
+     * same identity the version chain has, so a new version does not
+     * reset the cadence. Local time is the gateway process's, as it
+     * is the runner machine's for automations.
+     */
+    fireDueWorkflowSchedules(input: {
+      now?: number
+      requestTtlMs: number
+    }): WorkflowExecutionRow[] {
+      const now = input.now ?? Date.now()
+      const fired: WorkflowExecutionRow[] = []
+      for (const teamRow of allTeamIds.all() as { id: string }[]) {
+        const teamId = teamRow.id
+        const objects = allTeamObjectsForTeam.all(teamId) as TeamObjectRow[]
+        const chains = new Map<string, TeamObjectRow[]>()
+        for (const row of objects) {
+          if (row.kind !== "workflow") continue
+          const key = `${row.container}\n${row.name}`
+          const chain = chains.get(key)
+          if (chain) chain.push(row)
+          else chains.set(key, [row])
+        }
+        if (chains.size === 0) continue
+        const stateKey = `workflow_schedule_state:${teamId}`
+        let lastFired: Record<string, number> = {}
+        const raw = (getSetting.get(stateKey) as { value: string } | undefined)?.value
+        if (raw) {
+          try {
+            const parsed = JSON.parse(raw) as unknown
+            if (parsed && typeof parsed === "object" && !Array.isArray(parsed)) {
+              lastFired = parsed as Record<string, number>
+            }
+          } catch {
+            lastFired = {}
+          }
+        }
+        let changed = false
+        for (const [key, chain] of chains) {
+          const tip = chainTip(chain)
+          if (!tip || tip.status !== "active") continue
+          const definition = parseWorkflowDefinition(tip.body)
+          if (!definition || !definition.enabled) continue
+          if (!("schedule" in definition.trigger)) continue
+          const membership = selectMembership.get(tip.author_uid) as TeamMemberRow | undefined
+          if (!membership || membership.team_id !== teamId) continue
+          if (!workflowScheduleDue(definition.trigger.schedule, lastFired[key], now)) continue
+          const result = fireWorkflowExecution({
+            teamId,
+            workflow: tip,
+            triggerKind: "schedule",
+            triggerFacts: { kind: "schedule", workflow: tip.name, container: tip.container },
+            now,
+            requestTtlMs: input.requestTtlMs,
+          })
+          if (!result) continue
+          lastFired[key] = now
+          changed = true
+          fired.push(result.execution)
+        }
+        if (changed) setSetting.run(stateKey, JSON.stringify(lastFired))
+      }
+      return fired
+    },
+
+    /**
      * Claim one queued request for a runner (next-block spec §6.3,
      * S-LIS2). The whole decision is mechanical and happens in one
      * transaction, in this order:
@@ -2574,24 +3119,37 @@ export function openGatewayStore(filePath = ":memory:", opts?: { masterKey?: Buf
           }
           return
         }
-        const liveness = listenerLivenessRefusal(row)
+        const liveness = queueLivenessRefusal(row)
         if (liveness) {
           refuseListenerRunRequest.run(now, input.teamId, row.id)
           insertTeamMemoryAudit.run(
             input.teamId,
-            "listener",
+            queueAuditKind(row),
             "gateway",
             "refused_cap",
             row.id,
             liveness,
             now,
           )
-          notify(row.creator_uid, "listener_request_refused", {
-            request_id: row.id,
-            listener_id: row.listener_id,
-            listener_name: row.listener_name,
-            reason: liveness,
-          })
+          notify(
+            row.creator_uid,
+            row.workflow_id ? "workflow_run_refused" : "listener_request_refused",
+            {
+              request_id: row.id,
+              listener_id: row.listener_id,
+              listener_name: row.listener_name,
+              reason: liveness,
+              ...(row.workflow_id
+                ? {
+                    workflow_id: row.workflow_id,
+                    workflow_name: row.workflow_name,
+                    execution_id: row.workflow_execution_id,
+                  }
+                : {}),
+            },
+          )
+          const execution = workflowExecutionFor(row)
+          if (execution) failWorkflowExecution(execution, liveness, now)
           result = {
             status: "refused",
             reason: liveness,
@@ -2610,10 +3168,19 @@ export function openGatewayStore(filePath = ":memory:", opts?: { masterKey?: Buf
             creatorUserId: row.creator_user_id,
             requestId: row.id,
             sessionId: null,
-            question:
-              `Running listener "${row.listener_name}" now would breach its envelope (${breach}). ` +
-              "Approve to let this one run proceed anyway, or deny to refuse it.",
-            detail: { reason: breach, listener_id: row.listener_id, listener_name: row.listener_name },
+            question: row.workflow_id
+              ? `Running workflow "${row.workflow_name}" now would breach its envelope (${breach}). ` +
+                "Approve to let this one run proceed anyway, or deny to refuse it."
+              : `Running listener "${row.listener_name}" now would breach its envelope (${breach}). ` +
+                "Approve to let this one run proceed anyway, or deny to refuse it.",
+            detail: row.workflow_id
+              ? {
+                  reason: breach,
+                  workflow_id: row.workflow_id,
+                  workflow_name: row.workflow_name,
+                  execution_id: row.workflow_execution_id,
+                }
+              : { reason: breach, listener_id: row.listener_id, listener_name: row.listener_name },
             actorUid: "gateway",
             expiresAt: now + (input.parkTtlMs ?? DEFAULT_INBOX_PARK_TTL_MS),
             now,
@@ -2634,7 +3201,7 @@ export function openGatewayStore(filePath = ":memory:", opts?: { masterKey?: Buf
         }
         insertTeamMemoryAudit.run(
           input.teamId,
-          "listener",
+          queueAuditKind(row),
           input.claimantUid,
           "claimed",
           row.id,
@@ -2671,6 +3238,10 @@ export function openGatewayStore(filePath = ":memory:", opts?: { masterKey?: Buf
       sessionId?: string
       error?: string
       now?: number
+      /** Queue TTL for a workflow's NEXT run step, when this
+       * completion advances an execution into one (S-WF1). The HTTP
+       * layer passes the configured listener request TTL. */
+      requestTtlMs?: number
     }): ListenerCompleteResult {
       const now = input.now ?? Date.now()
       const row = selectListenerRunRequest.get(input.teamId, input.requestId) as
@@ -2692,21 +3263,64 @@ export function openGatewayStore(filePath = ":memory:", opts?: { masterKey?: Buf
         if (overRunCap) detail.over_run_cap = true
         insertTeamMemoryAudit.run(
           input.teamId,
-          "listener",
+          queueAuditKind(row),
           input.claimantUid,
           "completed",
           row.id,
           JSON.stringify(detail),
           now,
         )
-        notify(row.creator_uid, "listener_request_completed", {
-          request_id: row.id,
-          listener_id: row.listener_id,
-          listener_name: row.listener_name,
-          spend_usd: input.spendUsd,
-          outcome: input.outcome,
-          ...(overRunCap ? { over_run_cap: true } : {}),
-        })
+        notify(
+          row.creator_uid,
+          row.workflow_id ? "workflow_run_completed" : "listener_request_completed",
+          {
+            request_id: row.id,
+            listener_id: row.listener_id,
+            listener_name: row.listener_name,
+            spend_usd: input.spendUsd,
+            outcome: input.outcome,
+            ...(overRunCap ? { over_run_cap: true } : {}),
+            ...(row.workflow_id
+              ? {
+                  workflow_id: row.workflow_id,
+                  workflow_name: row.workflow_name,
+                  execution_id: row.workflow_execution_id,
+                }
+              : {}),
+          },
+        )
+        // A workflow execution resumes on its run step's completion
+        // (S-WF1): the outcome becomes a fact, and the steps after
+        // the finished one execute — notify steps now, a further run
+        // step by queueing again. Execution continues regardless of
+        // the outcome: v1 has no branching, the outcome is a fact
+        // later templates report, not a route.
+        const execution = workflowExecutionFor(row)
+        if (execution && execution.state === "running" && execution.request_id === row.id) {
+          const fired = selectTeamObjectById.get(input.teamId, execution.workflow_id) as
+            | TeamObjectRow
+            | undefined
+          const definition = fired ? parseWorkflowDefinition(fired.body) : undefined
+          if (!definition) {
+            failWorkflowExecution(execution, "listener_invalid", now)
+          } else {
+            const facts = JSON.parse(execution.facts) as Record<string, unknown>
+            facts.outcome = input.outcome
+            facts.spend_usd =
+              (typeof facts.spend_usd === "number" ? facts.spend_usd : 0) + input.spendUsd
+            if (input.sessionId) facts.session_id = input.sessionId
+            advanceWorkflow(
+              {
+                ...execution,
+                facts: JSON.stringify(facts),
+                step_index: execution.step_index + 1,
+              },
+              definition,
+              now,
+              input.requestTtlMs ?? DEFAULT_LISTENER_REQUEUE_TTL_MS,
+            )
+          }
+        }
       })()
       return {
         status: "completed",
@@ -2743,7 +3357,7 @@ export function openGatewayStore(filePath = ":memory:", opts?: { masterKey?: Buf
             requeueListenerRunRequest.run(input.now, row.team_id, row.id)
             insertTeamMemoryAudit.run(
               row.team_id,
-              "listener",
+              queueAuditKind(row),
               "gateway",
               "queued",
               row.id,
@@ -2756,19 +3370,32 @@ export function openGatewayStore(filePath = ":memory:", opts?: { masterKey?: Buf
           expireClaimedListenerRunRequest.run(input.now, row.team_id, row.id)
           insertTeamMemoryAudit.run(
             row.team_id,
-            "listener",
+            queueAuditKind(row),
             "gateway",
             "expired",
             row.id,
             "claim_lease_expired",
             input.now,
           )
-          notify(row.creator_uid, "listener_request_expired", {
-            request_id: row.id,
-            listener_id: row.listener_id,
-            listener_name: row.listener_name,
-            reason: "claim_lease_expired",
-          })
+          notify(
+            row.creator_uid,
+            row.workflow_id ? "workflow_run_expired" : "listener_request_expired",
+            {
+              request_id: row.id,
+              listener_id: row.listener_id,
+              listener_name: row.listener_name,
+              reason: "claim_lease_expired",
+              ...(row.workflow_id
+                ? {
+                    workflow_id: row.workflow_id,
+                    workflow_name: row.workflow_name,
+                    execution_id: row.workflow_execution_id,
+                  }
+                : {}),
+            },
+          )
+          const execution = workflowExecutionFor(row)
+          if (execution) failWorkflowExecution(execution, "claim_lease_expired", input.now)
           expired.push({ ...row, state: "expired", updated_at: input.now })
         }
       })()
