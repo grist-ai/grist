@@ -463,6 +463,62 @@ describe("team object sync", () => {
   })
 })
 
+describe("listener objects in the filesystem browser (S-LIS3)", () => {
+  function listener(overrides?: Record<string, unknown>): Record<string, unknown> {
+    return {
+      id: "lis_1",
+      kind: "listener",
+      container: "repo-x",
+      name: "ci-failure",
+      body: JSON.stringify({
+        version: 1,
+        trigger: { source: "github", event: "ci_failure" },
+        filter: { repo: "acme/widgets", workflow: "CI" },
+        target: { agent: "fixer" },
+        envelope: { max_runs_per_day: 5, max_spend_per_day_usd: 10, max_spend_per_run_usd: 2 },
+        enabled: false,
+      }),
+      metadata: {},
+      ...overrides,
+    }
+  }
+
+  test("a stored listener lists under its own kind, body intact, counted by kind", async () => {
+    const store = openGatewayStore()
+    const gw = createGateway({ store })
+    const a = makeAccount(store, "uid_a")
+    makeTeam(store, a, [])
+
+    const pushed = await call(gw, "/v1/team-objects/push", a.code, {
+      objects: [listener(), skill()],
+    })
+    expect(results(pushed)).toEqual([
+      { id: "lis_1", result: "stored" },
+      { id: "obj_1", result: "stored" },
+    ])
+
+    // The dashboard's Listeners view is exactly this call: kind-filtered,
+    // with the definition body the summary is parsed from.
+    const listed = await call(gw, "/v1/team-objects/list", a.code, { kind: "listener" })
+    expect(listed.status).toBe(200)
+    const rows = pulled(listed)
+    expect(rows).toHaveLength(1)
+    expect(rows[0]?.kind).toBe("listener")
+    expect(rows[0]?.name).toBe("ci-failure")
+    expect(rows[0]?.is_head).toBe(true)
+    const definition = JSON.parse(rows[0]?.body ?? "{}") as Record<string, unknown>
+    expect(definition.trigger).toEqual({ source: "github", event: "ci_failure" })
+    expect(definition.enabled).toBe(false)
+    const counts = listed.json.counts as { byKind: Record<string, number> }
+    expect(counts.byKind.listener).toBe(1)
+    expect(counts.byKind.skill).toBe(1)
+
+    // And the other kinds' views do not pick the listener up.
+    const skills = await call(gw, "/v1/team-objects/list", a.code, { kind: "skill" })
+    expect(pulled(skills).map((row) => row.kind)).toEqual(["skill"])
+  })
+})
+
 describe("team object removal and membership", () => {
   test("author removes the head; pull carries a tombstone; the chain stays closed", async () => {
     const store = openGatewayStore()

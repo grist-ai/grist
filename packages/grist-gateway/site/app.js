@@ -1152,7 +1152,7 @@ async function loadTeam() {
  * every kind, fed by whichever list responses have landed — memory's
  * counts ride its list call, object kinds ride the objects list call.
  */
-const fsCounts = { memory: 0, skill: 0, agent_definition: 0, artifact: 0, workflow: 0 }
+const fsCounts = { memory: 0, skill: 0, agent_definition: 0, artifact: 0, workflow: 0, listener: 0 }
 
 function renderFsSummary() {
   const plural = (n, one, many) => `${n} ${n === 1 ? one : many}`
@@ -1161,7 +1161,8 @@ function renderFsSummary() {
     `${plural(fsCounts.skill, "skill", "skills")} · ` +
     `${plural(fsCounts.agent_definition, "agent definition", "agent definitions")} · ` +
     `${plural(fsCounts.artifact, "artifact", "artifacts")} · ` +
-    `${plural(fsCounts.workflow, "workflow", "workflows")}.`
+    `${plural(fsCounts.workflow, "workflow", "workflows")} · ` +
+    `${plural(fsCounts.listener, "listener", "listeners")}.`
 }
 
 let teamMemoryLoad = 0
@@ -1243,7 +1244,7 @@ document.getElementById("team-memory-list")?.addEventListener("click", async (ev
 /**
  * Team filesystem browser (filesystem spec v1 §9): the Team-tab browser
  * generalized with a kind switcher. Memory keeps its own panel and
- * behavior above; the three object kinds share this one, over
+ * behavior above; the object kinds share this one, over
  * /v1/team-objects/list — heads and retained history alike, each row
  * tagged with its chain position, the head's body viewable, remove
  * through the same endpoint semantics as memory.
@@ -1256,12 +1257,14 @@ const FS_OBJECT_LABELS = {
   agent_definition: "agent definition",
   artifact: "artifact",
   workflow: "workflow",
+  listener: "listener",
 }
 const FS_OBJECT_TITLES = {
   skill: "Team skills",
   agent_definition: "Team agent definitions",
   artifact: "Team artifacts",
   workflow: "Team workflows",
+  listener: "Team listeners",
 }
 const FS_OBJECT_EMPTY = {
   skill: "No skills match. Team skills appear here as members publish them.",
@@ -1269,6 +1272,52 @@ const FS_OBJECT_EMPTY = {
     "No agent definitions match. Team definitions appear here as members publish them.",
   artifact: "No artifacts match. Artifacts appear here as members' harnesses capture run evidence.",
   workflow: "No workflows match. Workflows appear here as members publish them.",
+  listener: "No listeners match. Listeners appear here as members publish them.",
+}
+
+/**
+ * A listener row's summary (next-block spec §6): the definition is a
+ * JSON document, so the row leads with what it fires on and what it
+ * may spend — trigger, filter, envelope, enabled state — parsed from
+ * the body the gateway admitted. A body that does not parse (it
+ * cannot be a stored head, but history is history) just shows the
+ * raw body view below, like every other kind.
+ */
+function listenerSummaryHtml(object) {
+  let definition
+  try {
+    definition = JSON.parse(object.body)
+  } catch {
+    return ""
+  }
+  if (!definition || typeof definition !== "object" || Array.isArray(definition)) return ""
+  const trigger = definition.trigger ?? {}
+  const filter = definition.filter ?? {}
+  const target = definition.target ?? {}
+  const envelope = definition.envelope ?? {}
+  const bits = []
+  if (trigger.source || trigger.event) {
+    bits.push(
+      `fires on ${escapeHtml(String(trigger.source ?? "?"))} ${escapeHtml(String(trigger.event ?? "?").replaceAll("_", " "))}`,
+    )
+  }
+  if (filter.repo) bits.push(`repo <code>${escapeHtml(String(filter.repo))}</code>`)
+  for (const field of ["workflow", "branch", "label", "conclusion"]) {
+    if (filter[field]) bits.push(`${field} <code>${escapeHtml(String(filter[field]))}</code>`)
+  }
+  if (target.agent) bits.push(`agent <code>${escapeHtml(String(target.agent))}</code>`)
+  if (target.environment) bits.push(`env <code>${escapeHtml(String(target.environment))}</code>`)
+  const caps = []
+  if (typeof envelope.max_runs_per_day === "number") caps.push(`${envelope.max_runs_per_day} runs/day`)
+  if (typeof envelope.max_spend_per_day_usd === "number") {
+    caps.push(`$${envelope.max_spend_per_day_usd}/day`)
+  }
+  if (typeof envelope.max_spend_per_run_usd === "number") {
+    caps.push(`$${envelope.max_spend_per_run_usd}/run`)
+  }
+  if (caps.length) bits.push(`envelope ${caps.join(" · ")}`)
+  const enabled = definition.enabled === true
+  return `<p class="memory-content"><span class="pill${enabled ? "" : " pill-dim"}">${enabled ? "enabled" : "disabled"}</span> ${bits.join(" · ")}</p>`
 }
 
 function setTeamFsKind(kind) {
@@ -1357,6 +1406,7 @@ async function loadTeamObjects() {
             <span>updated ${day(object.updated_at)}</span>
             ${object.supersedes ? `<span>supersedes <code>${escapeHtml(object.supersedes)}</code></span>` : ""}
           </div>
+          ${kind === "listener" ? listenerSummaryHtml(object) : ""}
           <details class="object-body"><summary>View body</summary><pre>${escapeHtml(object.body)}</pre></details>
           ${object.status !== "archived" ? `<div><button class="text-btn" type="button" data-remove-object="${escapeHtml(object.id)}">Remove</button></div>` : ""}
         </article>`
