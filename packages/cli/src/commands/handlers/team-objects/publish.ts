@@ -1,12 +1,15 @@
 import { EOL } from "node:os"
+import { execFileSync } from "node:child_process"
 import fs from "node:fs"
 import path from "node:path"
 import { Effect, Option } from "effect"
 import {
   buildAgentDefinitionObject,
+  buildCodeMapObject,
   buildListenerObject,
   buildSkillObject,
   buildWorkflowObject,
+  CODE_MAP_OBJECT_NAME,
   containerForDirectory,
   loadTeamSyncState,
   newTeamObjectId,
@@ -18,6 +21,27 @@ import {
 } from "@grist-ai/logic"
 import { Commands } from "../../commands"
 import { Runtime } from "../../../framework/runtime"
+
+/** The HEAD commit a code-map snapshot is stamped with, or undefined outside a repo. */
+function headCommitSha(cwd: string): string | undefined {
+  try {
+    const sha = execFileSync("git", ["rev-parse", "HEAD"], { cwd, encoding: "utf-8" }).trim()
+    return /^[0-9a-f]{7,64}$/i.test(sha) ? sha : undefined
+  } catch {
+    return undefined
+  }
+}
+
+/** The generator version a graph document stamps itself with, else the generator's name. */
+function graphGeneratorVersion(content: string): string {
+  try {
+    const doc = JSON.parse(content) as { graph?: Record<string, unknown> }
+    const stamped = doc.graph?.generator_version ?? doc.graph?.version
+    return typeof stamped === "string" && stamped ? stamped : "graphify"
+  } catch {
+    return "graphify"
+  }
+}
 
 /** Which JSON definition kind a `.json` file carries, by its trigger shape. */
 function sniffJsonDefinitionKind(content: string): "listener" | "workflow" {
@@ -38,7 +62,9 @@ function sniffJsonDefinitionKind(content: string): "listener" | "workflow" {
  * team filesystem (filesystem spec v1 §6): read a local skill, agent
  * definition, listener or workflow, validate it the way the gateway
  * will, and push it as a new version of its (container, kind, name)
- * chain. Re-publishing an edited file supersedes the last known head
+ * chain. A code map (S-FS4d) rides the same command: the graph file
+ * is published under the canonical `code-map` chain, stamped with
+ * this repo's HEAD commit. Re-publishing an edited file supersedes the last known head
  * automatically. A gateway rejection (an over-ceiling envelope, an
  * enabling publish from a delegated key, …) surfaces with the
  * gateway's own reason — never folded into a generic failure.
@@ -78,8 +104,16 @@ export default Runtime.handler(Commands.commands["team-objects"].commands.publis
           // `source`/`event`, a workflow's carries `listener` or
           // `schedule` beside its steps. Unparseable JSON falls to
           // workflow, whose validation reports the shape failure.
-          inferred = sniffJsonDefinitionKind(content)
-          fallbackName = path.basename(resolved).replace(/\.json$/, "")
+          // A Graphify graph file is a code-map snapshot instead
+          // (S-FS4d): derived data under one canonical chain name.
+          const base = path.basename(resolved)
+          if (base === "graph.json" || base === "graph.aug.json") {
+            inferred = "code_map"
+            fallbackName = CODE_MAP_OBJECT_NAME
+          } else {
+            inferred = sniffJsonDefinitionKind(content)
+            fallbackName = base.replace(/\.json$/, "")
+          }
         } else {
           inferred = "agent_definition"
           fallbackName = path.basename(resolved).replace(/\.md$/, "")
@@ -97,6 +131,14 @@ export default Runtime.handler(Commands.commands["team-objects"].commands.publis
     const kind = Option.getOrUndefined(input.kind) ?? inferred
     const container = input.global ? TEAM_GLOBAL_CONTAINER : containerForDirectory(cwd)
     const shared = { container, id: newTeamObjectId() }
+    // A code-map snapshot must name its commit (admission requires
+    // it): stamp it with this repo's HEAD. Outside a git repo there
+    // is no commit to stamp, and an unstamped snapshot is exactly
+    // what the gateway refuses — so refuse here, with the reason.
+    const commitSha = kind === "code_map" ? headCommitSha(cwd) : undefined
+    if (kind === "code_map" && !commitSha) {
+      return fail("a code map must be stamped with a commit — run this inside the git repository it maps")
+    }
     const object: TeamObjectWire =
       kind === "skill"
         ? buildSkillObject({
@@ -109,7 +151,15 @@ export default Runtime.handler(Commands.commands["team-objects"].commands.publis
           ? buildWorkflowObject({ ...shared, content, fallbackName })
           : kind === "listener"
             ? buildListenerObject({ ...shared, content, fallbackName })
-            : buildAgentDefinitionObject({ ...shared, content, fallbackName })
+            : kind === "code_map"
+              ? buildCodeMapObject({
+                  ...shared,
+                  content,
+                  name: CODE_MAP_OBJECT_NAME,
+                  commitSha: commitSha as string,
+                  generatorVersion: graphGeneratorVersion(content),
+                })
+              : buildAgentDefinitionObject({ ...shared, content, fallbackName })
 
     const invalid = validateTeamObject(object)
     if (invalid) return fail(`the gateway would reject this ${kind} (${invalid}) — fix the file and retry`)

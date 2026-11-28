@@ -261,15 +261,15 @@ const Root = Spec.make(typeof OPENCODE_CLI_NAME === "string" ? OPENCODE_CLI_NAME
       ],
     }),
     Spec.make("team-objects", {
-      description: "Share team skills, agent definitions and workflows from this repository (rides the team sync opt-in)",
+      description: "Share team skills, agent definitions, workflows and code maps from this repository (rides the team sync opt-in)",
       commands: [
         Spec.make("publish", {
-          description: "Publish a local skill, agent definition, listener or workflow to your team",
+          description: "Publish a local skill, agent definition, listener, workflow or code map to your team",
           params: {
             path: Argument.String("path").pipe(
-              Argument.withDescription("A SKILL.md file or skill directory, an agent definition .md file, or a listener or workflow .json file"),
+              Argument.withDescription("A SKILL.md file or skill directory, an agent definition .md file, a listener or workflow .json file, or a code map graph .json file"),
             ),
-            kind: Flag.Literals("kind", ["skill", "agent_definition", "listener", "workflow"]).pipe(
+            kind: Flag.Literals("kind", ["skill", "agent_definition", "listener", "workflow", "code_map"]).pipe(
               Flag.withDescription("Object kind (inferred from the path when omitted)"),
               Flag.optional,
             ),
