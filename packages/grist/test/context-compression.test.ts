@@ -343,6 +343,142 @@ describe("compressHistory — verbatim rules", () => {
 })
 
 // ---------------------------------------------------------------------------
+// Supersede-aware folding
+// ---------------------------------------------------------------------------
+
+describe("compressHistory — supersede-aware folding", () => {
+  /** A failing-check report: collapsible bulk plus the failure itself. */
+  const failingCheck = [
+    "bun test v1.3.14",
+    ...Array(80).fill("retrying request"),
+    "(fail) add returns the sum [2ms]",
+    " 10 pass",
+    " 3 fail",
+    "Ran 13 tests across 1 file",
+  ].join("\n")
+  const passingCheck = [" 13 pass", " 0 fail", "Ran 13 tests across 1 file"].join("\n")
+
+  test("folds a failing check once a later pass from the same tool supersedes it", () => {
+    const messages = [
+      Message.user("task"),
+      toolCall("c1", "bash"),
+      toolOutput("c1", "bash", failingCheck),
+      toolCall("c2", "bash"),
+      toolOutput("c2", "bash", passingCheck),
+      ...fillers(10),
+      Message.user("next"),
+    ]
+    const report = compressHistory(messages, { budgetBytes: 1_000 })
+    expect(report.partsFolded).toBe(1)
+    const text = outputText(report.messages[2])
+    expect(text).toContain("repeated 79 more times")
+    // The failure line itself stays byte-for-byte even in a folded report.
+    expect(text).toContain("(fail) add returns the sum [2ms]")
+    expect(text).toContain(" 3 fail")
+    // The stored input is untouched; only the request copy folded.
+    expect(outputText(messages[2])).toBe(failingCheck)
+  })
+
+  test("without a later pass the failing check stays whole", () => {
+    const messages = [
+      Message.user("task"),
+      toolCall("c1", "bash"),
+      toolOutput("c1", "bash", failingCheck),
+      ...fillers(10),
+      Message.user("next"),
+    ]
+    const report = compressHistory(messages, { budgetBytes: 1_000 })
+    expect(report.partsFolded).toBe(0)
+    expect(outputText(report.messages[2])).toBe(failingCheck)
+  })
+
+  test("a later pass from a different tool does not fold it", () => {
+    const messages = [
+      Message.user("task"),
+      toolCall("c1", "bash"),
+      toolOutput("c1", "bash", failingCheck),
+      toolCall("c2", "other"),
+      toolOutput("c2", "other", passingCheck),
+      ...fillers(10),
+      Message.user("next"),
+    ]
+    const report = compressHistory(messages, { budgetBytes: 1_000 })
+    expect(report.partsFolded).toBe(0)
+    expect(outputText(report.messages[2])).toBe(failingCheck)
+  })
+
+  test("a later result still reporting failures does not fold it", () => {
+    const stillFailing = [" 10 pass", " 2 fail", "Ran 12 tests across 1 file"].join("\n")
+    const messages = [
+      Message.user("task"),
+      toolCall("c1", "bash"),
+      toolOutput("c1", "bash", failingCheck),
+      toolCall("c2", "bash"),
+      toolOutput("c2", "bash", stillFailing),
+      ...fillers(10),
+      Message.user("next"),
+    ]
+    const report = compressHistory(messages, { budgetBytes: 1_000 })
+    expect(report.partsFolded).toBe(0)
+    expect(outputText(report.messages[2])).toBe(failingCheck)
+  })
+
+  test("non-check errors never fold, even with a later pass", () => {
+    const traceback = [
+      "Traceback (most recent call last):",
+      ...Array(80).fill("retrying request"),
+      "ValueError: boom",
+    ].join("\n")
+    const exitOnly = ["step one", ...Array(80).fill("retrying request"), "exit code: 1"].join("\n")
+    const messages = [
+      Message.user("task"),
+      toolCall("c1", "bash"),
+      toolOutput("c1", "bash", traceback),
+      toolCall("c2", "bash"),
+      toolOutput("c2", "bash", exitOnly),
+      toolCall("c3", "bash"),
+      toolOutput("c3", "bash", passingCheck),
+      ...fillers(10),
+      Message.user("next"),
+    ]
+    const report = compressHistory(messages, { budgetBytes: 1_000 })
+    expect(report.partsFolded).toBe(0)
+    expect(outputText(report.messages[2])).toBe(traceback)
+    expect(outputText(report.messages[4])).toBe(exitOnly)
+  })
+
+  test("recency protection still wins over folding", () => {
+    const messages = [
+      Message.user("task"),
+      toolCall("c1", "bash"),
+      toolOutput("c1", "bash", failingCheck),
+      toolCall("c2", "bash"),
+      toolOutput("c2", "bash", passingCheck),
+      toolCall("c3", "bash"),
+      toolOutput("c3", "bash", noisyLog()),
+      ...fillers(10),
+    ]
+    // c1 is inside the recent four only when few outputs follow it; here
+    // fillers push it out, so instead assert the direct shape: failing and
+    // passing as the last two outputs are both protected.
+    const tail = [
+      Message.user("task"),
+      toolCall("c1", "bash"),
+      toolOutput("c1", "bash", noisyLog()),
+      toolCall("c2", "bash"),
+      toolOutput("c2", "bash", failingCheck),
+      toolCall("c3", "bash"),
+      toolOutput("c3", "bash", passingCheck),
+    ]
+    const tailReport = compressHistory(tail, { budgetBytes: 1_000 })
+    expect(tailReport.partsFolded).toBe(0)
+    expect(outputText(tailReport.messages[4])).toBe(failingCheck)
+    const report = compressHistory(messages, { budgetBytes: 1_000 })
+    expect(report.partsFolded).toBe(1)
+  })
+})
+
+// ---------------------------------------------------------------------------
 // Trigger / budget / backstop
 // ---------------------------------------------------------------------------
 
