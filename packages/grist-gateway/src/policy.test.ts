@@ -396,7 +396,9 @@ describe("object policy sweep (filesystem spec v1 §7 partition)", () => {
 
   function objectRowsById(store: Store, teamId: string) {
     return new Map(
-      store.listTeamObjects(teamId, { uid: "sweep-test" }, { limit: 200 }).map((row) => [row.id, row]),
+      // The system read (no actor): every row, ACLs not applied — the
+      // sweep's view of the store, spelled the way the store spells it.
+      store.listTeamObjects(teamId, undefined, { limit: 200 }).map((row) => [row.id, row]),
     )
   }
 

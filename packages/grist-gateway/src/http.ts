@@ -1734,9 +1734,14 @@ export function createGateway(opts: GatewayOptions = {}) {
         ? normalizeGithubEvent(req.headers.get("x-github-event") ?? "", payload)
         : normalizeGenericEvent(payload)
     const digest = createHash("sha256").update(raw).digest("hex")
+    // System read (no actor): intake evaluates the team's own
+    // definitions, not a member's view of them — container ACLs gate
+    // member reads and writes, never the firing of a listener a human
+    // already enabled (S-FS4a). Author membership is re-checked per
+    // row below, as always.
     const heads = store.listTeamObjects(
       teamId,
-      { uid: "webhook" },
+      undefined,
       { kind: "listener", headOnly: true, limit: 200 },
     )
     let queued = 0
@@ -1799,7 +1804,7 @@ export function createGateway(opts: GatewayOptions = {}) {
     if (firedListeners.length > 0) {
       const workflowHeads = store.listTeamObjects(
         teamId,
-        { uid: "webhook" },
+        undefined,
         { kind: "workflow", headOnly: true, limit: 200 },
       )
       const summary = listenerEventSummary(event)
