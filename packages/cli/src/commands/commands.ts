@@ -264,12 +264,12 @@ const Root = Spec.make(typeof OPENCODE_CLI_NAME === "string" ? OPENCODE_CLI_NAME
       description: "Share team skills, agent definitions and workflows from this repository (rides the team sync opt-in)",
       commands: [
         Spec.make("publish", {
-          description: "Publish a local skill, agent definition or workflow to your team",
+          description: "Publish a local skill, agent definition, listener or workflow to your team",
           params: {
             path: Argument.String("path").pipe(
-              Argument.withDescription("A SKILL.md file or skill directory, an agent definition .md file, or a workflow .json file"),
+              Argument.withDescription("A SKILL.md file or skill directory, an agent definition .md file, or a listener or workflow .json file"),
             ),
-            kind: Flag.Literals("kind", ["skill", "agent_definition", "workflow"]).pipe(
+            kind: Flag.Literals("kind", ["skill", "agent_definition", "listener", "workflow"]).pipe(
               Flag.withDescription("Object kind (inferred from the path when omitted)"),
               Flag.optional,
             ),
