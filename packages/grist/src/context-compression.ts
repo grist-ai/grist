@@ -19,8 +19,12 @@
  *   inputs are byte-identical with compression on or off.
  * - Verbatim rules: user/assistant text is never touched; the most recent
  *   tool outputs are never compressed; outputs bearing error signals are
- *   never compressed; error LINES inside a compressed log stay
- *   byte-for-byte.
+ *   never compressed, with one exception: a failing-check report (a test
+ *   summary reporting failures) folds once a LATER result from the same
+ *   tool reports that check passing with zero failures — the later pass
+ *   supersedes it. Every other error signal (exit codes, tracebacks,
+ *   panics, error-type results) stays exempt forever. Error LINES inside
+ *   a compressed log stay byte-for-byte, folded reports included.
  * - Deterministic and model-free: same input, same output, no LLM calls.
  * - Conservative: an unrecognized shape is left alone.
  *
@@ -124,6 +128,78 @@ function partBearsError(part: ToolResultPart, text: string | undefined): boolean
     return STRONG_ERROR_PATTERNS.some((pattern) => pattern.test(text))
   }
   return false
+}
+
+// ---------------------------------------------------------------------------
+// Supersede-aware folding: a failing check a later pass has proven fixed
+// ---------------------------------------------------------------------------
+
+/**
+ * The failing-check subset of the strong signals: a test summary that
+ * reports failures. Only this class can ever fold — an exit code, a
+ * traceback, or a panic says nothing a later green run answers, so those
+ * outputs keep the blanket exemption above.
+ */
+const FAILING_CHECK_PATTERNS: ReadonlyArray<RegExp> = [
+  /\b[1-9]\d* (?:fail|failed|failure|failures)\b/i,
+  /\(fail\)/,
+  /✗/,
+]
+
+/**
+ * A part is a foldable failing-check report when it is a text/content
+ * result whose (small) text reports a failing check. Error-type results
+ * and JSON payloads never fold.
+ */
+function partIsFailingCheck(part: ToolResultPart, text: string | undefined): boolean {
+  if (part.result.type !== "text" && part.result.type !== "content") return false
+  if (text === undefined || text.length > ERROR_REPORT_MAX_CHARS) return false
+  return FAILING_CHECK_PATTERNS.some((pattern) => pattern.test(text))
+}
+
+/**
+ * A text reports a passing check when it carries the pass signal the
+ * memory layer itself trusts (the `passCounts` shape in success-mining:
+ * "N pass"/"N passed", or an explicit "tests passed") and no failure
+ * signal anywhere — a summary reporting both passes and failures proves
+ * nothing about the earlier failure.
+ */
+function textReportsPassingCheck(text: string | undefined): boolean {
+  if (text === undefined) return false
+  const pass = /(\d+)\s+pass(?:ed)?\b/i.test(text) || /\btests? passed\b/i.test(text)
+  if (!pass) return false
+  if (/\b[1-9]\d* (?:fail|failed|failure|failures)\b/i.test(text)) return false
+  if (STRONG_ERROR_PATTERNS.some((pattern) => pattern.test(text))) return false
+  return true
+}
+
+/**
+ * The tool-result parts whose failing check a later result supersedes:
+ * a later part from the SAME tool reports the check passing and does not
+ * itself bear an error. Computed over the whole history before any part
+ * is compressed, so folding never depends on compression order.
+ */
+function supersededToolResultParts(messages: ReadonlyArray<Message>): Set<ToolResultPart> {
+  const parts: Array<{ part: ToolResultPart; text: string | undefined }> = []
+  for (const message of messages) {
+    for (const part of message.content) {
+      if (part?.type === "tool-result") parts.push({ part, text: toolResultText(part) })
+    }
+  }
+  const superseded = new Set<ToolResultPart>()
+  for (let index = 0; index < parts.length; index++) {
+    const candidate = parts[index] as { part: ToolResultPart; text: string | undefined }
+    if (!partIsFailingCheck(candidate.part, candidate.text)) continue
+    for (let later = index + 1; later < parts.length; later++) {
+      const next = parts[later] as { part: ToolResultPart; text: string | undefined }
+      if (next.part.name !== candidate.part.name) continue
+      if (partBearsError(next.part, next.text)) continue
+      if (!textReportsPassingCheck(next.text)) continue
+      superseded.add(candidate.part)
+      break
+    }
+  }
+  return superseded
 }
 
 // ---------------------------------------------------------------------------
@@ -608,7 +684,7 @@ function compressText(text: string): { text: string; kinds: Array<CompressorKind
 
 type PartShrink = { part: ToolResultPart; dropped: number; kinds: Array<CompressorKind> }
 
-function compressToolResultPart(part: ToolResultPart): PartShrink | undefined {
+function compressToolResultPart(part: ToolResultPart, superseded = false): PartShrink | undefined {
   if (part.result.type === "error") return undefined
   if (part.result.type === "json") {
     const value = part.result.value
@@ -629,7 +705,9 @@ function compressToolResultPart(part: ToolResultPart): PartShrink | undefined {
   }
   const text = toolResultText(part)
   if (text === undefined || text.length < MIN_COMPRESSIBLE_BYTES) return undefined
-  if (partBearsError(part, text)) return undefined
+  // A superseded failing-check report folds: its exemption is lifted, but
+  // the compressors below still keep its error lines byte-for-byte.
+  if (!superseded && partBearsError(part, text)) return undefined
   // Mixed-media content parts are left alone; all-text content compresses as one text part.
   if (part.result.type === "content" && part.result.value.some((content) => content.type !== "text")) return undefined
   const result = compressToolOutputText(text)
@@ -664,6 +742,8 @@ export type CompressionReport = {
   bytesAfter: number
   bytesSaved: number
   partsCompressed: number
+  /** Compressed parts whose error exemption was lifted by supersession. */
+  partsFolded: number
   byKind: Record<CompressorKind, number>
   truncatedParts: number
 }
@@ -702,6 +782,7 @@ export function compressHistory(
     bytesAfter: bytesBefore,
     bytesSaved: 0,
     partsCompressed: 0,
+    partsFolded: 0,
     byKind: emptyKinds(),
     truncatedParts: 0,
   }
@@ -713,12 +794,16 @@ export function compressHistory(
   // the whole history (the tombstone guard has that shape and is inert in
   // such runs — compression exists to do better). The protections that
   // matter here are the system role, the recent-outputs tail, and the
-  // error rules, all enforced per part below and in compressToolResultPart.
+  // error rules, enforced per part below and in compressToolResultPart —
+  // plus the one history-level judgment: which failing checks a later
+  // pass has superseded (computed once, above).
   const recent = recentToolResultParts(messages)
+  const superseded = supersededToolResultParts(messages)
   const next = [...messages]
   const byKind = emptyKinds()
   let size = bytesBefore
   let partsCompressed = 0
+  let partsFolded = 0
 
   for (let index = 0; index < messages.length && size > budget; index++) {
     const message = next[index] as Message
@@ -729,12 +814,14 @@ export function compressHistory(
       const part = message.content[position]
       if (part?.type !== "tool-result") continue
       if (recent.has(part)) continue
-      const shrunk = compressToolResultPart(part)
+      const folded = superseded.has(part)
+      const shrunk = compressToolResultPart(part, folded)
       if (!shrunk) continue
       content[position] = shrunk.part
       changed = true
       size -= shrunk.dropped
       partsCompressed++
+      if (folded) partsFolded++
       for (const kind of shrunk.kinds) byKind[kind]++
     }
     if (changed) next[index] = Message.make({ ...message, content })
@@ -764,6 +851,7 @@ export function compressHistory(
     bytesAfter,
     bytesSaved: bytesBefore - bytesAfter,
     partsCompressed,
+    partsFolded,
     byKind,
     truncatedParts,
   }
@@ -777,6 +865,7 @@ export type CompressionSessionTotals = {
   /** Context builds in which compression or the backstop changed the payload. */
   requests: number
   partsCompressed: number
+  partsFolded: number
   bytesBefore: number
   bytesAfter: number
   bytesSaved: number
@@ -789,6 +878,7 @@ export function recordCompressionReport(sessionID: string, report: CompressionRe
   const totals = sessionTotals.get(sessionID) ?? {
     requests: 0,
     partsCompressed: 0,
+    partsFolded: 0,
     bytesBefore: 0,
     bytesAfter: 0,
     bytesSaved: 0,
@@ -796,6 +886,7 @@ export function recordCompressionReport(sessionID: string, report: CompressionRe
   }
   totals.requests++
   totals.partsCompressed += report.partsCompressed
+  totals.partsFolded += report.partsFolded
   totals.bytesBefore += report.bytesBefore
   totals.bytesAfter += report.bytesAfter
   totals.bytesSaved += report.bytesSaved

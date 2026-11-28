@@ -449,7 +449,7 @@ export function registerGristHooks(
           input.messages = report.messages
           recordCompressionReport(input.sessionID, report)
           gristLog(
-            `[grist:hooks] context compressed session=${input.sessionID} saved=${report.bytesSaved} parts=${report.partsCompressed} kinds=${JSON.stringify(report.byKind)} tombstoned=${report.truncatedParts} size=${report.bytesAfter}`,
+            `[grist:hooks] context compressed session=${input.sessionID} saved=${report.bytesSaved} parts=${report.partsCompressed} folded=${report.partsFolded} kinds=${JSON.stringify(report.byKind)} tombstoned=${report.truncatedParts} size=${report.bytesAfter}`,
           )
           return
         }
