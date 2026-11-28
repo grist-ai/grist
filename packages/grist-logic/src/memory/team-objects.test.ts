@@ -6,6 +6,7 @@ import type { InviteConfig } from "../invite-config.js"
 import {
   buildAgentDefinitionObject,
   buildArtifactObject,
+  buildListenerObject,
   buildSkillObject,
   buildWorkflowObject,
   flushTeamObjectPushes,
@@ -322,6 +323,134 @@ describe("workflows (next-block spec §6.4, S-WF1)", () => {
       supersedes: null,
     })
     expect(validateTeamObject(object)).toBeUndefined()
+  })
+})
+
+describe("listeners (next-block spec §6, S-LIS3)", () => {
+  const ENVELOPE = { max_runs_per_day: 5, max_spend_per_day_usd: 10, max_spend_per_run_usd: 2 }
+
+  function listener(overrides?: Partial<TeamObjectWire>): TeamObjectWire {
+    return {
+      id: "lis_1",
+      kind: "listener",
+      container: "repo-x",
+      name: "ci-failure",
+      body: JSON.stringify({
+        version: 1,
+        trigger: { source: "github", event: "ci_failure" },
+        filter: { repo: "acme/widgets", workflow: "CI", branch: "main" },
+        target: { agent: "fixer", prompt_template: "Fix the failing CI in {{repo}}." },
+        envelope: ENVELOPE,
+        enabled: false,
+      }),
+      metadata: {},
+      supersedes: null,
+      ...overrides,
+    }
+  }
+
+  test("validateTeamObject mirrors the gateway's listener admission", () => {
+    expect(validateTeamObject(listener())).toBeUndefined()
+    expect(validateTeamObject(listener({ body: "not json" }))).toBe("invalid_schema")
+    // The trigger event must come from the D8 set.
+    expect(
+      validateTeamObject(
+        listener({
+          body: JSON.stringify({
+            version: 1,
+            trigger: { source: "github", event: "push" },
+            filter: { repo: "acme/widgets" },
+            envelope: ENVELOPE,
+          }),
+        }),
+      ),
+    ).toBe("invalid_schema")
+    // The filter's repo is required, in owner/name shape.
+    expect(
+      validateTeamObject(
+        listener({
+          body: JSON.stringify({
+            version: 1,
+            trigger: { source: "generic", event: "issue_opened" },
+            filter: { repo: "widgets" },
+            envelope: ENVELOPE,
+          }),
+        }),
+      ),
+    ).toBe("invalid_schema")
+    // The envelope is required with no defaults that spend (D16): a
+    // per-run cap above the per-day cap can never be admitted.
+    expect(
+      validateTeamObject(
+        listener({
+          body: JSON.stringify({
+            version: 1,
+            trigger: { source: "github", event: "ci_failure" },
+            filter: { repo: "acme/widgets" },
+            envelope: { max_runs_per_day: 5, max_spend_per_day_usd: 10, max_spend_per_run_usd: 20 },
+          }),
+        }),
+      ),
+    ).toBe("invalid_schema")
+    expect(
+      validateTeamObject(
+        listener({
+          body: JSON.stringify({
+            version: 1,
+            trigger: { source: "github", event: "ci_failure" },
+            filter: { repo: "acme/widgets" },
+          }),
+        }),
+      ),
+    ).toBe("invalid_schema")
+    expect(validateTeamObject(listener({ body: "x".repeat(32 * 1024 + 1) }))).toBe("oversize")
+  })
+
+  test("buildListenerObject carries the definition verbatim under the file's name", () => {
+    const content = JSON.stringify({
+      version: 1,
+      trigger: { source: "github", event: "ci_failure" },
+      filter: { repo: "acme/widgets" },
+      envelope: ENVELOPE,
+    })
+    const object = buildListenerObject({
+      content,
+      fallbackName: "ci-failure",
+      container: "repo-x",
+      id: "lis_9",
+    })
+    expect(object).toEqual({
+      id: "lis_9",
+      kind: "listener",
+      container: "repo-x",
+      name: "ci-failure",
+      body: content,
+      metadata: {},
+      supersedes: null,
+    })
+    expect(validateTeamObject(object)).toBeUndefined()
+  })
+
+  test("publish stores a listener; a gateway policy rejection keeps its exact reason", async () => {
+    const cwd = tempRepo()
+    await setTeamMemoryEnabled(cwd, true)
+    const gw = stubGateway()
+    const published = await publishTeamObject(cwd, listener(), gw.deps)
+    expect(published.queue).toBe("queued")
+    expect(published.push).toMatchObject({ attempted: 1, stored: 1, pending: 0 })
+    const pushed = (gw.calls[0]?.body.objects as TeamObjectWire[])[0]
+    expect(pushed?.kind).toBe("listener")
+
+    // The gateway's admission reasons (envelope vs ceiling, enabling
+    // policy) are recorded verbatim — the CLI prints exactly this
+    // string, never a generic failure.
+    const rejecting = stubGateway({
+      onPush: (objects) =>
+        objects.map((object) => ({ id: object.id, result: "rejected", reason: "envelope_exceeds_ceiling" })),
+    })
+    const refused = await publishTeamObject(cwd, listener({ id: "lis_2" }), rejecting.deps)
+    expect(refused.push.rejected).toBe(1)
+    expect((await loadTeamSyncState(cwd)).objects.rejected.lis_2?.reason).toBe("envelope_exceeds_ceiling")
   })
 })
 

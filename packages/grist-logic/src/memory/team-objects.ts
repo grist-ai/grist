@@ -61,6 +61,7 @@ const BODY_CAPS: Record<TeamObjectKind, number> = {
   skill: 32 * 1024,
   agent_definition: 32 * 1024,
   artifact: 64 * 1024,
+  listener: 32 * 1024,
   workflow: 32 * 1024,
 }
 /** Slug rule, mirrored from the gateway's admission (TEAM_OBJECT_NAME). */
@@ -275,6 +276,82 @@ function workflowEnvelopeValid(value: unknown): boolean {
   return caps.every((cap) => typeof cap === "number" && Number.isFinite(cap) && cap > 0)
 }
 
+/** The D8 v1 trigger set, mirrored from the gateway's listeners.ts. */
+const LISTENER_EVENT_KINDS = ["ci_failure", "issue_opened", "issue_labeled", "pr_opened", "pr_labeled"]
+const LISTENER_REPO_SHAPE = /^[A-Za-z0-9_.-]+\/[A-Za-z0-9_.-]+$/
+
+function listenerText(value: unknown, max = 256): boolean {
+  if (typeof value !== "string") return false
+  const trimmed = value.trim()
+  return trimmed.length > 0 && trimmed.length <= max
+}
+
+/** Mirror of the gateway's parseListenerEnvelope (grist-gateway listeners.ts). */
+function listenerEnvelopeValid(value: unknown): boolean {
+  const envelope = recordValue(value)
+  if (!envelope) return false
+  const runs = envelope.max_runs_per_day
+  const perDay = envelope.max_spend_per_day_usd
+  const perRun = envelope.max_spend_per_run_usd
+  if (typeof runs !== "number" || !Number.isInteger(runs) || runs < 1 || runs > 100_000) return false
+  if (typeof perDay !== "number" || !Number.isFinite(perDay) || perDay <= 0 || perDay > 1_000_000) {
+    return false
+  }
+  if (typeof perRun !== "number" || !Number.isFinite(perRun) || perRun <= 0 || perRun > perDay) {
+    return false
+  }
+  return true
+}
+
+/**
+ * Mirror of the gateway's listener definition parser (grist-gateway
+ * `listeners.ts` parseListenerDefinition, next-block spec §6): a JSON
+ * document with a trigger from the D8 set, a filter whose repo is
+ * required, an optional target, and the required spend envelope
+ * (D16 — no defaults that spend). Unlike the workflow parser, the
+ * gateway's listener parser reads the fields it knows and does not
+ * allowlist keys, so this mirror does the same. Envelope-vs-ceiling
+ * and enabling policy are the gateway's checks against the store,
+ * not this side's — but a shape failure here is the gateway's
+ * `invalid_schema`, refused locally before anything is queued.
+ */
+function listenerDefinitionValid(body: string): boolean {
+  let parsed: unknown
+  try {
+    parsed = JSON.parse(body)
+  } catch {
+    return false
+  }
+  const definition = recordValue(parsed)
+  if (!definition) return false
+  if (definition.version !== undefined && definition.version !== 1) return false
+  const trigger = recordValue(definition.trigger)
+  if (!trigger) return false
+  if (trigger.source !== "github" && trigger.source !== "generic") return false
+  if (typeof trigger.event !== "string" || !LISTENER_EVENT_KINDS.includes(trigger.event)) return false
+  const filter = recordValue(definition.filter)
+  if (!filter) return false
+  if (!listenerText(filter.repo) || !LISTENER_REPO_SHAPE.test((filter.repo as string).trim())) {
+    return false
+  }
+  for (const field of ["workflow", "branch", "label", "conclusion"] as const) {
+    if (filter[field] !== undefined && !listenerText(filter[field])) return false
+  }
+  if (definition.target !== undefined) {
+    const target = recordValue(definition.target)
+    if (!target) return false
+    for (const field of ["environment", "conversation", "agent"] as const) {
+      if (target[field] !== undefined && !listenerText(target[field])) return false
+    }
+    if (target.prompt_template !== undefined && !listenerText(target.prompt_template, 8192)) {
+      return false
+    }
+  }
+  if (!listenerEnvelopeValid(definition.envelope)) return false
+  if (definition.enabled !== undefined && typeof definition.enabled !== "boolean") return false
+  return true
+}
+
 /**
  * Mirror of the gateway's workflow definition parser (grist-gateway
  * `workflows.ts`, next-block spec §6.4): a JSON document, a trigger
@@ -345,6 +422,7 @@ export function validateTeamObject(object: TeamObjectWire): string | undefined {
     object.kind !== "skill" &&
     object.kind !== "agent_definition" &&
     object.kind !== "artifact" &&
+    object.kind !== "listener" &&
     object.kind !== "workflow"
   ) {
     return "invalid_kind"
@@ -391,6 +469,12 @@ export function validateTeamObject(object: TeamObjectWire): string | undefined {
     // validated by the mirror parser above; envelope-vs-ceiling and
     // enabling policy are the gateway's checks, not this side's.
     return workflowDefinitionValid(object.body) ? undefined : "invalid_schema"
+  }
+  if (object.kind === "listener") {
+    // The definition is the body, verbatim (next-block spec §6) —
+    // validated by the mirror parser above; envelope-vs-ceiling and
+    // enabling policy are the gateway's checks, not this side's.
+    return listenerDefinitionValid(object.body) ? undefined : "invalid_schema"
   }
   const tools = object.metadata.tools
   if (tools !== undefined) {
@@ -484,6 +568,32 @@ export function buildWorkflowObject(input: {
   return {
     id: input.id,
     kind: "workflow",
+    container: input.container,
+    name: input.fallbackName,
+    body: input.content,
+    metadata: {},
+    supersedes: input.supersedes ?? null,
+  }
+}
+
+/**
+ * Build a listener object from a local listener definition file
+ * (next-block spec §6, S-LIS3): the body is the JSON document
+ * verbatim — like a workflow's definition, there is no frontmatter
+ * format to parse — and the object takes the file's name. Whether
+ * the definition is valid is validateTeamObject's call (and the
+ * gateway's again at push); this builder only shapes the wire row.
+ */
+export function buildListenerObject(input: {
+  content: string
+  fallbackName: string
+  container: string
+  id: string
+  supersedes?: string | null
+}): TeamObjectWire {
+  return {
+    id: input.id,
+    kind: "listener",
     container: input.container,
     name: input.fallbackName,
     body: input.content,
