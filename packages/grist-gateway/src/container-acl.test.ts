@@ -348,6 +348,17 @@ describe("per-container RBAC (S-FS4a)", () => {
     })
   })
 
+  test("the served dashboard page carries the container access editor", async () => {
+    const s = setup()
+    const response = await s.gw.fetch(new Request("http://localhost/dashboard/team"))
+    expect(response.status).toBe(200)
+    const html = await response.text()
+    expect(html).toContain('id="team-acl-panel"')
+    expect(html).toContain('id="team-acl-container"')
+    expect(html).toContain('id="team-acl-list"')
+    expect(html).toContain('id="team-acl-grant-form"')
+  })
+
   test("ACL changes land on the unified audit trail as kind acl rows", async () => {
     const s = setup()
     expect((await grant(s, s.owner.code, s.b, "write")).status).toBe(200)
