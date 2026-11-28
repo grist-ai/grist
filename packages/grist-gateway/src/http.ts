@@ -22,6 +22,7 @@ import {
   type InviteRow,
   type ListenerRunRequestRow,
   type NotificationRow,
+  type TeamMemoryAuditRow,
   type TeamMemoryPushInput,
   type TeamMemoryRow,
   type TeamObjectKind,
@@ -170,6 +171,9 @@ const RATE_LIMITS = {
   // Object pushes mirror the memory discipline exactly (filesystem spec
   // v1 §6: own bucket, same shape) — authoring is bursty, not continuous.
   teamObjectsPush: { limit: 120, windowMs: 3_600_000 },
+  // Audit reads serve the AMR export (S-FS4c): a full export pages the
+  // trail, so the bucket is generous per account but still bounded.
+  teamAudit: { limit: 600, windowMs: 3_600_000 },
 }
 /**
  * Flat debit per Jev `scoreTask` call. Jev bills per request rather than per
@@ -1468,6 +1472,35 @@ export function createGateway(opts: GatewayOptions = {}) {
       })
     }
 
+    if (pathname === "/v1/team-objects/audit") {
+      // The unified audit trail for the caller's team (S-FS4c, AMR
+      // export): one trail for memory, objects, listeners, workflows
+      // and the inbox, discriminated by each row's kind. Read-only —
+      // connector keys may read, exactly as with pull — and the team
+      // is the caller's own, derived from membership, never named in
+      // the request. Rows page by their own id (`since_id`), oldest
+      // first; `detail` is facts-only and carries no bodies, as it
+      // never did on the trail itself (spec v2 §7).
+      if (!mine) return json(200, { revoked: true, rows: [], next_id: 0 })
+      if (!allowWindow(`teamaudit:${uid}`, limits.teamAudit.limit, limits.teamAudit.windowMs)) {
+        return json(429, { error: "too many audit reads — try again later" })
+      }
+      const body = await readJson(req)
+      const sinceId =
+        typeof body?.since_id === "number" && Number.isFinite(body.since_id) && body.since_id > 0
+          ? Math.floor(body.since_id)
+          : 0
+      const limit =
+        typeof body?.limit === "number" && Number.isFinite(body.limit)
+          ? Math.min(1000, Math.max(1, Math.floor(body.limit)))
+          : 1000
+      const rows = store.teamAuditSince(mine.team.id, sinceId, limit)
+      return json(200, {
+        rows: rows.map((row) => publicTeamAuditRow(row, store.getAccount(row.actor_uid)?.user_id ?? null)),
+        next_id: rows.length > 0 ? rows[rows.length - 1]!.id : sinceId,
+      })
+    }
+
     if (!mine) return json(409, { error: "not in a team" })
 
     if (pathname === "/v1/team-objects/push") {
@@ -2560,6 +2593,32 @@ function publicTeamMemoryEntry(row: TeamMemoryRow) {
  * attribution, chain position, status, and the pull cursor.
  * firebase_uid never leaves the server.
  */
+/**
+ * System actors on the unified audit trail: not accounts, so the
+ * label itself is the public identity (the gateway's own expiry and
+ * retention work, the Dreaming sweep, webhook intake).
+ */
+const SYSTEM_AUDIT_ACTORS: ReadonlySet<string> = new Set(["gateway", "dreaming", "webhook"])
+
+/**
+ * One row of the unified audit trail as the export surface returns it
+ * (S-FS4c): the actor is the member's public user id, or the system
+ * label for the trail's non-account actors. A firebase uid never
+ * leaves the server, so an actor that resolves to no account and is
+ * not a known system label is dropped to null, never passed through.
+ */
+function publicTeamAuditRow(row: TeamMemoryAuditRow, actorUserId: string | null) {
+  return {
+    id: row.id,
+    kind: row.kind,
+    actor_user_id: SYSTEM_AUDIT_ACTORS.has(row.actor_uid) ? row.actor_uid : actorUserId,
+    action: row.action,
+    entry_id: row.entry_id,
+    detail: row.detail,
+    at: row.at,
+  }
+}
+
 function publicTeamObject(row: TeamObjectRow, isHead: boolean) {
   return {
     id: row.id,

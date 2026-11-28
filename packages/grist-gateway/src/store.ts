@@ -2478,6 +2478,21 @@ export function openGatewayStore(filePath = ":memory:", opts?: { masterKey?: Buf
     },
 
     /**
+     * One page of the unified audit trail for one team, oldest first
+     * (S-FS4c): rows with id > sinceId, so the export client can page
+     * the whole trail in its own id space without a second cursor.
+     * Tenancy is the team_id clause, as everywhere in this store.
+     */
+    teamAuditSince(teamId: string, sinceId: number, limit: number): TeamMemoryAuditRow[] {
+      return db
+        .prepare(
+          `SELECT * FROM team_memory_audit WHERE team_id = ? AND id > ?
+           ORDER BY id ASC LIMIT ?`,
+        )
+        .all(teamId, sinceId, limit) as TeamMemoryAuditRow[]
+    },
+
+    /**
      * Apply one validated object push to a team's filesystem store
      * (filesystem spec v1 §§4–5). Admission — per-kind schema validity and
      * the secrets scan — already happened in the HTTP layer; this method
