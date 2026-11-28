@@ -701,6 +701,7 @@ describe("dashboard team memory surface", () => {
     expect(html).toContain('id="team-fs-summary"')
     expect(html).toContain('data-fs-kind="memory"')
     expect(html).toContain('data-fs-kind="skill"')
+    expect(html).toContain('data-fs-kind="code_map"')
     expect(html).toContain('data-fs-kind="agent_definition"')
     expect(html).toContain('data-fs-kind="artifact"')
     expect(html).toContain('id="team-memory-panel"')
