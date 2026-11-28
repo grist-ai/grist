@@ -978,3 +978,144 @@ describe("artifact admission (filesystem spec v1 §5, S-FS3)", () => {
     ])
   })
 })
+
+describe("code map objects (FS4 spec §4, S-FS4d)", () => {
+  const SHA_A = "a1b2c3d4e5f6a1b2c3d4e5f6a1b2c3d4e5f6a1b2"
+  const SHA_B = "b2c3d4e5f6a1b2c3d4e5f6a1b2c3d4e5f6a1b2c3d4"
+
+  function codeMap(overrides?: Record<string, unknown>): Record<string, unknown> {
+    return {
+      id: "map_1",
+      kind: "code_map",
+      container: "repo-x",
+      name: "code-map",
+      body: JSON.stringify({
+        directed: true,
+        multigraph: false,
+        nodes: [{ id: "src/a.ts", label: "a.ts" }],
+        links: [],
+      }),
+      metadata: { commit_sha: SHA_A, generator_version: "graphify-1.2.0" },
+      ...overrides,
+    }
+  }
+
+  test("admission: commit_sha and generator_version are required; the body must be a JSON object", async () => {
+    const store = openGatewayStore()
+    const gw = createGateway({ store })
+    const a = makeAccount(store, "uid_a")
+    makeTeam(store, a, [])
+
+    const noSha = await call(gw, "/v1/team-objects/push", a.code, {
+      objects: [codeMap({ metadata: { generator_version: "graphify-1.2.0" } })],
+    })
+    expect(results(noSha)).toEqual([{ id: "map_1", result: "rejected", reason: "invalid_schema" }])
+
+    const badSha = await call(gw, "/v1/team-objects/push", a.code, {
+      objects: [
+        codeMap({ metadata: { commit_sha: "not-a-sha", generator_version: "graphify-1.2.0" } }),
+      ],
+    })
+    expect(results(badSha)).toEqual([{ id: "map_1", result: "rejected", reason: "invalid_schema" }])
+
+    const noGenerator = await call(gw, "/v1/team-objects/push", a.code, {
+      objects: [codeMap({ metadata: { commit_sha: SHA_A } })],
+    })
+    expect(results(noGenerator)).toEqual([
+      { id: "map_1", result: "rejected", reason: "invalid_schema" },
+    ])
+
+    const notJson = await call(gw, "/v1/team-objects/push", a.code, {
+      objects: [codeMap({ body: "digraph { a -> b }" })],
+    })
+    expect(results(notJson)).toEqual([{ id: "map_1", result: "rejected", reason: "invalid_schema" }])
+
+    const jsonArray = await call(gw, "/v1/team-objects/push", a.code, {
+      objects: [codeMap({ body: "[1,2,3]" })],
+    })
+    expect(results(jsonArray)).toEqual([
+      { id: "map_1", result: "rejected", reason: "invalid_schema" },
+    ])
+
+    // Over the 256 KB snapshot cap: rejected as oversize, like every kind.
+    const big = JSON.stringify({ nodes: [{ id: "x".repeat(300 * 1024) }], links: [] })
+    const oversize = await call(gw, "/v1/team-objects/push", a.code, {
+      objects: [codeMap({ body: big })],
+    })
+    expect(results(oversize)).toEqual([{ id: "map_1", result: "rejected", reason: "oversize" }])
+
+    // A well-formed snapshot stores.
+    const ok = await call(gw, "/v1/team-objects/push", a.code, { objects: [codeMap()] })
+    expect(results(ok)).toEqual([{ id: "map_1", result: "stored" }])
+  })
+
+  test("a new snapshot supersedes the old; pull serves the new head with its commit at the top level", async () => {
+    const store = openGatewayStore()
+    const gw = createGateway({ store })
+    const a = makeAccount(store, "uid_a")
+    const b = makeAccount(store, "uid_b")
+    makeTeam(store, a, [b])
+
+    await call(gw, "/v1/team-objects/push", a.code, { objects: [codeMap()] })
+    const second = await call(gw, "/v1/team-objects/push", b.code, {
+      objects: [
+        codeMap({
+          id: "map_2",
+          supersedes: "map_1",
+          metadata: { commit_sha: SHA_B, generator_version: "graphify-1.2.0" },
+        }),
+      ],
+    })
+    expect(results(second)).toEqual([{ id: "map_2", result: "stored" }])
+
+    // Pull converges on the head only, and the head's commit rides at
+    // the top level of the wire row so a consumer can judge staleness
+    // against its own HEAD.
+    const pull = await call(gw, "/v1/team-objects/pull", a.code, {
+      since_seq: 0,
+      kinds: ["code_map"],
+    })
+    const heads = pulled(pull)
+    expect(heads).toHaveLength(1)
+    expect(heads[0]?.id).toBe("map_2")
+    expect((heads[0] as unknown as Record<string, unknown>).commit_sha).toBe(SHA_B)
+    expect(heads[0]?.author_user_id).toBe(b.userId)
+
+    // The old snapshot is retained history, not current.
+    const list = await call(gw, "/v1/team-objects/list", a.code, {
+      container: "repo-x",
+      kind: "code_map",
+      name: "code-map",
+    })
+    const chain = pulled(list)
+    expect(chain.map((o) => o.id).sort()).toEqual(["map_1", "map_2"])
+    expect(chain.filter((o) => o.is_head).map((o) => o.id)).toEqual(["map_2"])
+    const counts = list.json.counts as { byKind: Record<string, number> }
+    expect(counts.byKind.code_map).toBe(2)
+  })
+
+  test("cross-team isolation: another team's snapshot is invisible and cannot be superseded", async () => {
+    const store = openGatewayStore()
+    const gw = createGateway({ store })
+    const a = makeAccount(store, "uid_a")
+    const outsider = makeAccount(store, "uid_out")
+    makeTeam(store, a, [])
+    const otherTeam = makeTeam(store, outsider, [], "Other")
+
+    await call(gw, "/v1/team-objects/push", a.code, { objects: [codeMap()] })
+
+    const pull = await call(gw, "/v1/team-objects/pull", outsider.code, { since_seq: 0 })
+    expect(pulled(pull)).toEqual([])
+    const list = await call(gw, "/v1/team-objects/list", outsider.code, { kind: "code_map" })
+    expect(pulled(list)).toEqual([])
+
+    // Superseding a foreign id reads as not-found, never as a leak.
+    const hijack = await call(gw, "/v1/team-objects/push", outsider.code, {
+      objects: [codeMap({ id: "map_evil", supersedes: "map_1" })],
+    })
+    expect(results(hijack)).toEqual([
+      { id: "map_evil", result: "rejected", reason: "supersedes_not_found" },
+    ])
+    expect(otherTeam).not.toBe("")
+  })
+})

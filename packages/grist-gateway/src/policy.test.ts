@@ -557,6 +557,70 @@ describe("object policy sweep (filesystem spec v1 §7 partition)", () => {
   })
 })
 
+describe("code map policy partition (FS4 spec §4, S-FS4d)", () => {
+  async function pushObjects(gw: Gateway, code: string, objects: Record<string, unknown>[]) {
+    const res = await call(gw, "/v1/team-objects/push", code, { objects })
+    expect(res.status).toBe(200)
+    return res
+  }
+
+  function codeMapObj(overrides?: Record<string, unknown>): Record<string, unknown> {
+    return {
+      id: "map_1",
+      kind: "code_map",
+      container: "repo-x",
+      name: "code-map",
+      body: JSON.stringify({ nodes: [{ id: "src/a.ts" }], links: [] }),
+      metadata: {
+        commit_sha: "a1b2c3d4e5f6a1b2c3d4e5f6a1b2c3d4e5f6a1b2",
+        generator_version: "graphify-1.2.0",
+      },
+      ...overrides,
+    }
+  }
+
+  test("the object sweep archives a superseded snapshot only; the memory sweep never touches code maps", async () => {
+    const store = openGatewayStore()
+    const gw = createGateway({ store })
+    const a = makeAccount(store, "uid_a")
+    const b = makeAccount(store, "uid_b")
+    const teamId = makeTeam(store, a, [b])
+
+    await pushObjects(gw, a.code, [codeMapObj()])
+    await pushObjects(gw, b.code, [codeMapObj({ id: "map_2", supersedes: "map_1" })])
+
+    const rows = () =>
+      new Map(
+        store
+          .listTeamObjects(teamId, { uid: "sweep-test" }, { limit: 200 })
+          .map((row) => [row.id, row]),
+      )
+
+    // Memory's sweep keys on entries in team_memory_entries; objects
+    // are not entries, so a full memory cycle leaves both snapshots
+    // exactly as pushed — no merge, no decay, no archive.
+    runTeamMemoryPolicySweep(store, { now: Date.now(), ...NO_DECAY })
+    expect(rows().get("map_1")?.status).toBe("active")
+    expect(rows().get("map_2")?.status).toBe("active")
+
+    // The object sweep's partition for a derived kind is retention
+    // only: the superseded snapshot archives under its own kind, the
+    // head stays current.
+    const now = Date.now()
+    const sweep = runTeamObjectPolicySweep(store, { now })
+    expect(sweep.teams.find((team) => team.teamId === teamId)?.byKind).toEqual({
+      code_map: { archived: 1, flagged: 0 },
+    })
+    expect(rows().get("map_1")?.status).toBe("archived")
+    expect(rows().get("map_2")?.status).toBe("active")
+    const audit = store
+      .teamMemoryAudit(teamId)
+      .filter((row) => row.actor_uid === "dreaming" && row.kind === "code_map")
+    expect(audit).toHaveLength(1)
+    expect(audit[0]).toMatchObject({ action: "archive", entry_id: "map_1" })
+  })
+})
+
 describe("dashboard team memory surface", () => {
   const USERS: Record<string, { localId: string; email: string }> = {
     tok_a: { localId: "uid_a", email: "a@example.com" },
