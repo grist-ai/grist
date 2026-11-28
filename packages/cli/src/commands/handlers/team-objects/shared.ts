@@ -1,4 +1,4 @@
-import type { TeamObjectStatus } from "@grist-ai/logic"
+import type { TeamExportCounts, TeamExportKindFilter, TeamExportTruncation, TeamObjectStatus } from "@grist-ai/logic"
 
 /**
  * Pure rendering of `grist team-objects status` — the per-repo object
@@ -28,6 +28,57 @@ export function formatTeamObjectsStatus(status: TeamObjectStatus, cwd: string): 
   if (status.lastError) lines.push(`  Last sync error: ${status.lastError}`)
   lines.push(`  Files: ${status.teamRoot} · ${status.globalRoot}`)
   return lines.join("\n")
+}
+
+export type TeamExportSummary = {
+  out: string
+  files: number
+  counts: TeamExportCounts
+  truncated: TeamExportTruncation
+  kind: TeamExportKindFilter | undefined
+}
+
+/**
+ * Pure rendering of `grist team-objects export`'s closing summary —
+ * counts by kind, the audit size, and any truncation the gateway's
+ * list caps forced (also flagged in the export's manifest.json).
+ */
+export function formatTeamExportSummary(summary: TeamExportSummary): string {
+  const lines = [`Exported the team filesystem to ${summary.out}`]
+  const { counts } = summary
+  if (!summary.kind || summary.kind === "memory") {
+    lines.push(`  memory: ${counts.memory.current} current · ${counts.memory.history} history`)
+  }
+  const objectKinds = new Set([...Object.keys(counts.objects.current), ...Object.keys(counts.objects.history)])
+  for (const kind of [...objectKinds].sort()) {
+    const current = counts.objects.current[kind as keyof typeof counts.objects.current] ?? 0
+    const history = counts.objects.history[kind as keyof typeof counts.objects.history] ?? 0
+    lines.push(`  ${kind}: ${current} current · ${history} history`)
+  }
+  lines.push(`  audit: ${counts.audit} ${counts.audit === 1 ? "event" : "events"} (audit.jsonl)`)
+  lines.push(`  ${summary.files} files written`)
+  const truncatedKinds = Object.entries(summary.truncated.objects)
+    .filter(([, hit]) => hit)
+    .map(([kind]) => kind)
+  if (summary.truncated.memory) truncatedKinds.unshift("memory")
+  if (truncatedKinds.length > 0) {
+    lines.push(`  Note: ${truncatedKinds.join(", ")} hit the gateway list cap — history may be incomplete (see manifest.json)`)
+  }
+  return lines.join("\n")
+}
+
+export function teamExportSummaryJson(summary: TeamExportSummary) {
+  return {
+    out: summary.out,
+    files: summary.files,
+    kind_filter: summary.kind ?? null,
+    counts: {
+      memory: summary.counts.memory,
+      objects: summary.counts.objects,
+      audit: summary.counts.audit,
+    },
+    truncated: summary.truncated,
+  }
 }
 
 export function teamObjectsStatusJson(status: TeamObjectStatus, cwd: string) {

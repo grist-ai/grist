@@ -80,6 +80,7 @@ const Handlers = Runtime.handlers(Commands, {
   "team-objects": {
     publish: () => import("./commands/handlers/team-objects/publish"),
     status: () => import("./commands/handlers/team-objects/status"),
+    export: () => import("./commands/handlers/team-objects/export"),
   },
   listener: {
     enable: () => import("./commands/handlers/listener/enable"),

@@ -1,5 +1,11 @@
 import { describe, expect, test } from "bun:test"
-import { formatTeamObjectsStatus, teamObjectsStatusJson } from "./shared"
+import {
+  formatTeamExportSummary,
+  formatTeamObjectsStatus,
+  teamExportSummaryJson,
+  teamObjectsStatusJson,
+  type TeamExportSummary,
+} from "./shared"
 
 function status(
   overrides?: Partial<Parameters<typeof formatTeamObjectsStatus>[0]>,
@@ -59,6 +65,55 @@ describe("team-objects status rendering", () => {
       pushed: 3,
       materialized: [{ kind: "skill", name: "deploy-check", id: "obj_1", author_user_id: "gu_teammate1" }],
       last_pull_at: "2023-11-14T22:13:20.000Z",
+    })
+  })
+})
+
+function exportSummary(overrides?: Partial<TeamExportSummary>): TeamExportSummary {
+  return {
+    out: "/tmp/grist-export",
+    files: 9,
+    counts: {
+      memory: { current: 3, history: 1 },
+      objects: { current: { skill: 2 }, history: { skill: 1 } },
+      audit: 42,
+    },
+    truncated: { memory: false, objects: {} },
+    kind: undefined,
+    ...overrides,
+  }
+}
+
+describe("team-objects export summary rendering", () => {
+  test("prints counts by kind, the audit size, and files written", () => {
+    const text = formatTeamExportSummary(exportSummary())
+    expect(text).toContain("Exported the team filesystem to /tmp/grist-export")
+    expect(text).toContain("memory: 3 current · 1 history")
+    expect(text).toContain("skill: 2 current · 1 history")
+    expect(text).toContain("audit: 42 events (audit.jsonl)")
+    expect(text).toContain("9 files written")
+    expect(text).not.toContain("list cap")
+  })
+
+  test("flags truncation plainly when a list cap was hit", () => {
+    const text = formatTeamExportSummary(exportSummary({ truncated: { memory: true, objects: { skill: true } } }))
+    expect(text).toContain("memory, skill hit the gateway list cap")
+  })
+
+  test("kind-filtered summary omits the memory line for object kinds", () => {
+    const text = formatTeamExportSummary(exportSummary({ kind: "skill" }))
+    expect(text).not.toContain("memory:")
+    expect(text).toContain("skill: 2 current · 1 history")
+  })
+
+  test("json shape carries counts and truncation", () => {
+    const json = teamExportSummaryJson(exportSummary())
+    expect(json).toMatchObject({
+      out: "/tmp/grist-export",
+      files: 9,
+      kind_filter: null,
+      counts: { memory: { current: 3, history: 1 }, audit: 42 },
+      truncated: { memory: false, objects: {} },
     })
   })
 })
