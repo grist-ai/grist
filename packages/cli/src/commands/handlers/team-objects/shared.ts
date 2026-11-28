@@ -1,4 +1,8 @@
-import type { TeamObjectStatus } from "@grist-ai/logic"
+import type {
+  TeamContainerAclChangeWire,
+  TeamContainerAclWire,
+  TeamObjectStatus,
+} from "@grist-ai/logic"
 
 /**
  * Pure rendering of `grist team-objects status` — the per-repo object
@@ -28,6 +32,78 @@ export function formatTeamObjectsStatus(status: TeamObjectStatus, cwd: string): 
   if (status.lastError) lines.push(`  Last sync error: ${status.lastError}`)
   lines.push(`  Files: ${status.teamRoot} · ${status.globalRoot}`)
   return lines.join("\n")
+}
+
+function accessLine(access: TeamContainerAclWire["your_access"]): string {
+  if (access === null) return "  Your access: full — this container has no access list (membership baseline)"
+  if (access === "none") return "  Your access: none — this container's access list does not include you"
+  return `  Your access: ${access}`
+}
+
+function grantLines(acl: Pick<TeamContainerAclWire, "grants">): string[] {
+  if (acl.grants.length === 0) {
+    return ["  No access list — every team member can read and publish here."]
+  }
+  return [
+    "  Grants:",
+    ...acl.grants.map(
+      (grant) =>
+        `    ${grant.user_id ?? "—"}  ${grant.access}  (set by ${grant.updated_by_user_id ?? "—"}, ${new Date(grant.updated_at).toISOString()})`,
+    ),
+  ]
+}
+
+/**
+ * Pure rendering of `grist team-objects acl list` — a container's
+ * grants, the caller's own effective access, and the team's other
+ * containers. Public user IDs only; never a credential.
+ */
+export function formatTeamContainerAcl(acl: TeamContainerAclWire): string {
+  const lines = [`Container access for ${acl.container}`, accessLine(acl.your_access), ...grantLines(acl)]
+  const others = acl.containers.filter((container) => container !== acl.container)
+  if (others.length > 0) lines.push(`  Other containers: ${others.join(", ")}`)
+  return lines.join("\n")
+}
+
+export function teamContainerAclJson(acl: TeamContainerAclWire) {
+  return {
+    container: acl.container,
+    containers: acl.containers,
+    your_access: acl.your_access,
+    grants: acl.grants.map((grant) => ({
+      user_id: grant.user_id,
+      access: grant.access,
+      updated_by_user_id: grant.updated_by_user_id,
+      updated_at: new Date(grant.updated_at).toISOString(),
+    })),
+  }
+}
+
+/** Rendering of a grant/revoke result: what changed, and the grants
+ * that stand afterwards — including the baseline note when a revoke
+ * dissolved the list. */
+export function formatTeamContainerAclChange(
+  change: TeamContainerAclChangeWire,
+  headline: string,
+): string {
+  const lines = [headline, ...grantLines(change)]
+  if (change.grants.length === 0) {
+    lines.push("  That was the last grant — the container is back to the membership baseline.")
+  }
+  return lines.join("\n")
+}
+
+export function teamContainerAclChangeJson(change: TeamContainerAclChangeWire) {
+  return {
+    container: change.container,
+    your_access: change.your_access,
+    grants: change.grants.map((grant) => ({
+      user_id: grant.user_id,
+      access: grant.access,
+      updated_by_user_id: grant.updated_by_user_id,
+      updated_at: new Date(grant.updated_at).toISOString(),
+    })),
+  }
 }
 
 export function teamObjectsStatusJson(status: TeamObjectStatus, cwd: string) {

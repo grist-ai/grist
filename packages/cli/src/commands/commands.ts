@@ -296,6 +296,74 @@ const Root = Spec.make(typeof OPENCODE_CLI_NAME === "string" ? OPENCODE_CLI_NAME
             ),
           },
         }),
+        Spec.make("acl", {
+          description:
+            "Per-container access control: an access list narrows which members can read and publish in a container (team owner or a container admin can change it)",
+          commands: [
+            Spec.make("list", {
+              description: "Show a container's access grants and your effective access",
+              params: {
+                container: Argument.String("container").pipe(
+                  Argument.withDescription("Container (defaults to this repo's)"),
+                  Argument.optional,
+                ),
+                global: Flag.Boolean("global").pipe(
+                  Flag.withDescription("Show the team-global container instead"),
+                  Flag.withDefault(false),
+                ),
+                format: Flag.Literals("format", ["default", "json"]).pipe(
+                  Flag.withDescription("Output format"),
+                  Flag.withDefault("default"),
+                ),
+              },
+            }),
+            Spec.make("grant", {
+              description:
+                "Grant a team member read, write or admin access to a container — account sign-in only; a delegated API key cannot change access",
+              params: {
+                user: Argument.String("user-id").pipe(
+                  Argument.withDescription("The member's public user ID (gu_…)"),
+                ),
+                access: Argument.String("access").pipe(
+                  Argument.withDescription("read | write | admin"),
+                ),
+                container: Flag.String("container").pipe(
+                  Flag.withDescription("Container (defaults to this repo's)"),
+                  Flag.optional,
+                ),
+                global: Flag.Boolean("global").pipe(
+                  Flag.withDescription("Grant in the team-global container instead"),
+                  Flag.withDefault(false),
+                ),
+                format: Flag.Literals("format", ["default", "json"]).pipe(
+                  Flag.withDescription("Output format"),
+                  Flag.withDefault("default"),
+                ),
+              },
+            }),
+            Spec.make("revoke", {
+              description:
+                "Revoke a team member's grant in a container — revoking the last grant returns the container to the membership baseline",
+              params: {
+                user: Argument.String("user-id").pipe(
+                  Argument.withDescription("The member's public user ID (gu_…)"),
+                ),
+                container: Flag.String("container").pipe(
+                  Flag.withDescription("Container (defaults to this repo's)"),
+                  Flag.optional,
+                ),
+                global: Flag.Boolean("global").pipe(
+                  Flag.withDescription("Revoke in the team-global container instead"),
+                  Flag.withDefault(false),
+                ),
+                format: Flag.Literals("format", ["default", "json"]).pipe(
+                  Flag.withDescription("Output format"),
+                  Flag.withDefault("default"),
+                ),
+              },
+            }),
+          ],
+        }),
       ],
     }),
     Spec.make("listener", {
