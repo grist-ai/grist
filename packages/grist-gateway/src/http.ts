@@ -40,6 +40,7 @@ import {
   type ListenerSource,
 } from "./listeners.js"
 import { parseWorkflowDefinition, workflowRunEnvelopes } from "./workflows.js"
+import { parseBotDefinition } from "./bots.js"
 import { findSecretKind } from "./secrets-scan.js"
 import { canonicalApiKey } from "./codes.js"
 import { parseMasterKey } from "./provider-keys.js"
@@ -201,6 +202,8 @@ const TEAM_OBJECT_BODY_CAPS: Record<TeamObjectKind, number> = {
   listener: 32 * 1024,
   // Workflow definitions likewise (S-WF1).
   workflow: 32 * 1024,
+  // Bot definitions likewise (bot spec v1, S-BOT1).
+  bot: 32 * 1024,
 }
 const TEAM_OBJECTS_PUSH_MAX_BYTES = 4 * 1024 * 1024
 const TEAM_OBJECT_NAME = /^[a-z0-9][a-z0-9._-]{0,63}$/
@@ -210,6 +213,7 @@ const TEAM_OBJECT_KINDS: readonly TeamObjectKind[] = [
   "artifact",
   "listener",
   "workflow",
+  "bot",
 ]
 /**
  * Webhook intake (next-block spec §6.1): deliveries are capped at 1 MB
@@ -1419,7 +1423,9 @@ export function createGateway(opts: GatewayOptions = {}) {
             ? artifactSchemaError(body, metadata)
             : kind === "workflow"
               ? workflowSchemaError(body)
-              : listenerSchemaError(body)
+              : kind === "bot"
+                ? botSchemaError(body)
+                : listenerSchemaError(body)
     if (schemaError) return fail(schemaError, container)
     return { ok: true, input: { id, kind, container, name, body, metadata, supersedes } }
   }
@@ -1578,6 +1584,65 @@ export function createGateway(opts: GatewayOptions = {}) {
             }
           }
           if (definition.enabled && envelopes.length > 0 && !ceiling) {
+            return { id: parsed.input.id, result: "rejected" as const, reason: "ceiling_required" }
+          }
+          if (definition.enabled && invite.keyId !== null) {
+            return {
+              id: parsed.input.id,
+              result: "rejected" as const,
+              reason: "enabling_requires_account_auth",
+            }
+          }
+        }
+        if (parsed.input.kind === "bot") {
+          // Bot policy (bot spec v1 §4, S-BOT1), checked against the
+          // store like artifact provenance: a bot is a composition, so
+          // the pieces it names must exist — the agent definition and
+          // every bound trigger resolve to a live chain head in the
+          // bot's own container (object names address within a
+          // container, the same scoping the workflow→listener binding
+          // uses at intake). The envelope and enabling rules then
+          // mirror the listener's exactly (D16): the envelope must fit
+          // the team ceiling whenever one is set; a bot may be ENABLED
+          // only when a ceiling exists; and an enabling push must be
+          // authenticated as the account holder — a delegated API key
+          // can propose a bot in its disabled state, but a human's
+          // publish is what makes it live.
+          const definition = parseBotDefinition(parsed.input.body)
+          if (!definition) {
+            return { id: parsed.input.id, result: "rejected" as const, reason: "invalid_schema" }
+          }
+          const liveHead = (kind: TeamObjectKind, name: string) =>
+            store
+              .listTeamObjects(mine.team.id, actor, {
+                container: parsed.input.container,
+                kind,
+                name,
+                headOnly: true,
+                limit: 10,
+              })
+              .some((row) => row.status === "active")
+          if (!liveHead("agent_definition", definition.agent)) {
+            return { id: parsed.input.id, result: "rejected" as const, reason: "agent_not_found" }
+          }
+          if (
+            definition.triggers.some((trigger) => !liveHead(trigger.kind, trigger.name))
+          ) {
+            return {
+              id: parsed.input.id,
+              result: "rejected" as const,
+              reason: "trigger_not_found",
+            }
+          }
+          const ceiling = store.getListenerCeiling(mine.team.id)
+          if (ceiling && envelopeExceedsCeiling(definition.envelope, ceiling)) {
+            return {
+              id: parsed.input.id,
+              result: "rejected" as const,
+              reason: "envelope_exceeds_ceiling",
+            }
+          }
+          if (definition.enabled && !ceiling) {
             return { id: parsed.input.id, result: "rejected" as const, reason: "ceiling_required" }
           }
           if (definition.enabled && invite.keyId !== null) {
@@ -2697,6 +2762,19 @@ function listenerSchemaError(body: string): string | undefined {
  */
 function workflowSchemaError(body: string): string | undefined {
   return parseWorkflowDefinition(body) ? undefined : "invalid_schema"
+}
+
+/**
+ * Bot admission (bot spec v1, S-BOT1): the body is the composition —
+ * a JSON document naming an agent definition, the trigger objects it
+ * binds, its environment, and the required envelope. Shape validity
+ * is the whole check here; that the named objects resolve, that the
+ * envelope fits the team's ceiling, and that an enabling push is an
+ * account holder's (D16), is enforced in the push handler against the
+ * store, like artifact provenance.
+ */
+function botSchemaError(body: string): string | undefined {
+  return parseBotDefinition(body) ? undefined : "invalid_schema"
 }
 
 /**
