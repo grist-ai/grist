@@ -258,8 +258,19 @@ export type TeamObjectPushResult =
   | { status: "stored"; object: TeamObjectRow; replayed: boolean }
   | {
       status: "rejected"
-      reason: "archived" | "id_conflict" | "name_taken" | "stale_head" | "supersedes_not_found"
+      reason:
+        | "archived"
+        | "id_conflict"
+        | "name_taken"
+        | "stale_head"
+        | "supersedes_not_found"
+        | "branch_limit"
     }
+
+/** Live branch heads one chain may carry at once (S-FS4e, spec §5):
+ * branching is for iteration on variants, not for forking the team's
+ * canon — a fifth simultaneous fork is refused. */
+export const MAX_TEAM_OBJECT_BRANCHES = 4
 
 /** A list-surface object row: the row plus whether it is its chain's tip. */
 export type TeamObjectListRow = TeamObjectRow & { is_head: number }
@@ -1284,6 +1295,71 @@ export function openGatewayStore(filePath = ":memory:", opts?: { masterKey?: Buf
       if (!tip || row.seq > tip.seq) tip = row
     }
     return tip
+  }
+
+  /** The branch label a row carries in its metadata, if any (S-FS4e):
+   * the label is metadata, not a column — the chain's shape stays the
+   * v1 supersede graph, and lines are derived from it. Malformed
+   * metadata reads as unlabeled (admission keeps it from being stored
+   * that way; this is the corrupt-data posture, as elsewhere). */
+  function teamObjectBranchLabel(metadata: string): string | null {
+    try {
+      const parsed = JSON.parse(metadata) as unknown
+      if (parsed && typeof parsed === "object" && !Array.isArray(parsed)) {
+        const branch = (parsed as Record<string, unknown>).branch
+        if (typeof branch === "string" && branch.length > 0) return branch
+      }
+    } catch {
+      // Unparseable metadata: no label.
+    }
+    return null
+  }
+
+  /**
+   * The line one chain row belongs to (S-FS4e): the branch label of
+   * the nearest labeled row on the path from the row up to the root,
+   * itself included — null is the main line. A fork row carries the
+   * label itself; its descendants inherit it. Push refuses forks off
+   * another branch's head, so in stored data a labeled segment always
+   * hangs off the main line.
+   */
+  function teamObjectLineOf(row: TeamObjectRow, byId: Map<string, TeamObjectRow>): string | null {
+    let cursor: TeamObjectRow | undefined = row
+    const seen = new Set<string>()
+    while (cursor && !seen.has(cursor.id)) {
+      seen.add(cursor.id)
+      const label = teamObjectBranchLabel(cursor.metadata)
+      if (label) return label
+      cursor = cursor.supersedes ? byId.get(cursor.supersedes) : undefined
+    }
+    return null
+  }
+
+  /**
+   * The heads of one chain, keyed by line (S-FS4e): a row heads its
+   * line when no row OF THE SAME LINE supersedes it — supersession
+   * is line-relative, because a fork supersedes its fork point only
+   * on the fork's line; the main head stays the main head. Archived
+   * rows are excluded — a removed head closes its line rather than
+   * heading it. Without branch labels there is exactly one entry,
+   * the main line's, and it is chainTip's row.
+   */
+  function teamObjectHeadsByLine(chain: TeamObjectRow[]): Map<string | null, TeamObjectRow> {
+    const byId = new Map(chain.map((row) => [row.id, row]))
+    const lines = new Map(chain.map((row) => [row.id, teamObjectLineOf(row, byId)]))
+    const supersededOnLine = new Set<string>()
+    for (const row of chain) {
+      if (!row.supersedes) continue
+      if (lines.get(row.id) === lines.get(row.supersedes)) supersededOnLine.add(row.supersedes)
+    }
+    const heads = new Map<string | null, TeamObjectRow>()
+    for (const row of chain) {
+      if (supersededOnLine.has(row.id) || row.status === "archived") continue
+      const line = lines.get(row.id) ?? null
+      const existing = heads.get(line)
+      if (!existing || row.seq > existing.seq) heads.set(line, row)
+    }
+    return heads
   }
 
   /** The audit kind a queue row's lifecycle rows carry: workflow
@@ -2494,9 +2570,16 @@ export function openGatewayStore(filePath = ":memory:", opts?: { masterKey?: Buf
      *   resurrect the chain.
      * - `supersedes` naming no row in this team → `supersedes_not_found`
      *   (a guessed foreign id is indistinguishable from a typo — nothing
-     *   about the other team leaks). Naming a row that is not the named
-     *   chain's current tip → `stale_head`: v1 chains are linear, so a
-     *   second edit off the same head is a fork the store will not take.
+     *   about the other team leaks). Naming a row that is not the head
+     *   of its line → `stale_head`: a second edit off the same head is
+     *   a fork the store will not take — unless the push carries a
+     *   branch label (S-FS4e): a labeled push superseding the MAIN head
+     *   forks a second, labeled head for the chain, and later labeled
+     *   pushes continue their own line by superseding its head. At
+     *   most MAX_TEAM_OBJECT_BRANCHES live branch heads per chain;
+     *   the next fork is `branch_limit`. Which kinds may carry a
+     *   label at all is admission's call (the HTTP layer), as is the
+     *   label's shape; the store owns the line mechanics.
      * - A fresh root (supersedes null) for a name that already has a live
      *   chain → `name_taken`: edit the head instead.
      * - The old head keeps status `active` after an edit — it leaves
@@ -2529,10 +2612,9 @@ export function openGatewayStore(filePath = ":memory:", opts?: { masterKey?: Buf
             : { status: "rejected", reason: "id_conflict" }
           return
         }
+        let target: TeamObjectRow | undefined
         if (input.supersedes) {
-          const target = selectTeamObjectById.get(teamId, input.supersedes) as
-            | TeamObjectRow
-            | undefined
+          target = selectTeamObjectById.get(teamId, input.supersedes) as TeamObjectRow | undefined
           if (!target) {
             result = { status: "rejected", reason: "supersedes_not_found" }
             return
@@ -2549,10 +2631,46 @@ export function openGatewayStore(filePath = ":memory:", opts?: { masterKey?: Buf
           input.name,
         ) as TeamObjectRow[]
         const tip = chainTip(chain)
-        if (input.supersedes) {
-          if (!tip || input.supersedes !== tip.id) {
+        if (input.supersedes && target) {
+          // Line-aware head discipline (S-FS4e). With no branch labels
+          // anywhere this reduces to the v1 rule exactly: the target
+          // must be the chain's one head. With labels, the target must
+          // head ITS line; a labeled push either continues its own
+          // line or forks a new line off the MAIN head — never off
+          // another branch's head, and never under a label that
+          // already has a live head elsewhere.
+          const byId = new Map(chain.map((row) => [row.id, row]))
+          const heads = teamObjectHeadsByLine(chain)
+          const targetLine = teamObjectLineOf(target, byId)
+          if (heads.get(targetLine)?.id !== target.id) {
             result = { status: "rejected", reason: "stale_head" }
             return
+          }
+          const label =
+            typeof input.metadata.branch === "string" && input.metadata.branch
+              ? input.metadata.branch
+              : null
+          if (label === null && targetLine !== null) {
+            // Unlabeled pushes continue the main line only (spec §5):
+            // a branch line advances under its label, so an unlabeled
+            // edit aimed at a branch head is stale, not a continuation.
+            // This keeps labels complete — every stored branch version
+            // carries its line's label in its own metadata.
+            result = { status: "rejected", reason: "stale_head" }
+            return
+          }
+          if (label !== null && label !== targetLine) {
+            if (targetLine !== null || heads.has(label)) {
+              result = { status: "rejected", reason: "stale_head" }
+              return
+            }
+            const liveBranches = [...heads.entries()].filter(
+              ([line, head]) => line !== null && head.status === "active",
+            ).length
+            if (liveBranches >= MAX_TEAM_OBJECT_BRANCHES) {
+              result = { status: "rejected", reason: "branch_limit" }
+              return
+            }
           }
         } else if (tip) {
           result =
@@ -2597,10 +2715,11 @@ export function openGatewayStore(filePath = ":memory:", opts?: { masterKey?: Buf
 
     /**
      * Incremental pull for one team's objects (filesystem spec v1 §6):
-     * chain HEADS only — a row some other row supersedes is history, not
-     * current — with seq > sinceSeq in the objects' own seq space, plus
-     * the ids archived since sinceSeq so local mirrors converge. Kind and
-     * container filters scope both halves.
+     * chain HEADS only — a row superseded on its own line is history,
+     * not current; a forked chain (S-FS4e) has one head per line, each
+     * labeled in its metadata — with seq > sinceSeq in the objects'
+     * own seq space, plus the ids archived since sinceSeq so local
+     * mirrors converge. Kind and container filters scope both halves.
      */
     pullTeamObjects(
       teamId: string,
@@ -2619,6 +2738,11 @@ export function openGatewayStore(filePath = ":memory:", opts?: { masterKey?: Buf
         params.push(...filters.containers)
       }
       const where = clauses.join(" AND ")
+      // Head = no SAME-LINE row supersedes it (S-FS4e): a fork does
+      // not dethrone its fork point on the main line. Push keeps
+      // labels complete — every branch-line version carries its
+      // label in its own metadata — so a row's line is its own
+      // metadata label, and the comparison is exact.
       const heads = db
         .prepare(
           `SELECT * FROM team_objects
@@ -2626,6 +2750,8 @@ export function openGatewayStore(filePath = ":memory:", opts?: { masterKey?: Buf
              AND NOT EXISTS (
                SELECT 1 FROM team_objects newer
                WHERE newer.team_id = team_objects.team_id AND newer.supersedes = team_objects.id
+                 AND COALESCE(json_extract(newer.metadata, '$.branch'), '')
+                   = COALESCE(json_extract(team_objects.metadata, '$.branch'), '')
              )
            ORDER BY seq ASC`,
         )
@@ -2702,22 +2828,22 @@ export function openGatewayStore(filePath = ":memory:", opts?: { masterKey?: Buf
         clauses.push("author_user_id = ?")
         params.push(filters.authorUserId)
       }
-      if (filters?.headOnly) {
-        clauses.push(
-          `NOT EXISTS (
+      // is_head is line-aware (S-FS4e), as in pull: a row heads its
+      // line when no same-line row supersedes it, so a forked chain
+      // reports one head per line, each labeled in its metadata.
+      const headTest = `NOT EXISTS (
              SELECT 1 FROM team_objects newer
              WHERE newer.team_id = team_objects.team_id AND newer.supersedes = team_objects.id
-           )`,
-        )
+               AND COALESCE(json_extract(newer.metadata, '$.branch'), '')
+                 = COALESCE(json_extract(team_objects.metadata, '$.branch'), '')
+           )`
+      if (filters?.headOnly) {
+        clauses.push(headTest)
       }
       const limit = Math.min(200, Math.max(1, Math.floor(filters?.limit ?? 100)))
       const rows = db
         .prepare(
-          `SELECT *,
-             NOT EXISTS (
-               SELECT 1 FROM team_objects newer
-               WHERE newer.team_id = team_objects.team_id AND newer.supersedes = team_objects.id
-             ) AS is_head
+          `SELECT *, ${headTest} AS is_head
            FROM team_objects WHERE ${clauses.join(" AND ")}
            ORDER BY created_at DESC, seq DESC LIMIT ?`,
         )
@@ -3657,15 +3783,20 @@ export function openGatewayStore(filePath = ":memory:", opts?: { masterKey?: Buf
      * weight decay / staleness are evidence concepts documents do not
      * carry. What applies here:
      *
-     * 1. Archive superseded — a row another row supersedes never stays
-     *    active. Archiving gives it a fresh seq, so the removal travels
-     *    the pull feed as a tombstone and mirrors converge. (Push
-     *    deliberately leaves superseded heads active; this closes the
-     *    loop, exactly as the memory sweep archives superseded entries.)
+     * 1. Archive superseded — a row superseded on its own line never
+     *    stays active. Archiving gives it a fresh seq, so the removal
+     *    travels the pull feed as a tombstone and mirrors converge.
+     *    (Push deliberately leaves superseded heads active; this
+     *    closes the loop, exactly as the memory sweep archives
+     *    superseded entries.)
      * 2. Chain integrity — an active row whose `supersedes` target is
      *    missing from the team is flagged, not silently trusted. Push
      *    rejects dangling pointers, so this fires only on corruption —
      *    which is exactly when a flag beats silence.
+     * 3. Branch resolution (S-FS4e) — a live branch head whose fork
+     *    point main has since superseded is archived as resolved; see
+     *    the rule inline. Merging is not attempted, ever: resolution
+     *    is the human's main-line push, this only closes the fork.
      *
      * Fully mechanical, nothing is ever deleted, and every action
      * writes an audit row under the actor `dreaming` tagged with the
@@ -3694,9 +3825,18 @@ export function openGatewayStore(filePath = ":memory:", opts?: { masterKey?: Buf
           const byId = new Map(rows.map((row) => [row.id, row]))
           const audit = (kind: string, action: string, entryId: string) =>
             insertTeamMemoryAudit.run(teamId, kind, "dreaming", action, entryId, null, input.now)
-          const supersededIds = new Set(
-            rows.map((row) => row.supersedes).filter((id): id is string => id !== null),
-          )
+          // Supersession is line-relative (S-FS4e): a fork supersedes
+          // its fork point only on the fork's line, so the main head
+          // a branch hangs off is NOT superseded and never archives
+          // under rule 1 — closing resolved forks is rule 3's job.
+          const supersededIds = new Set<string>()
+          for (const row of rows) {
+            if (!row.supersedes) continue
+            const parent = byId.get(row.supersedes)
+            if (parent && teamObjectLineOf(row, byId) === teamObjectLineOf(parent, byId)) {
+              supersededIds.add(row.supersedes)
+            }
+          }
 
           // 1. Archive superseded rows that are still active.
           for (const row of rows) {
@@ -3719,6 +3859,65 @@ export function openGatewayStore(filePath = ":memory:", opts?: { masterKey?: Buf
             flagTeamObject.run(row.updated_at, row.seq, teamId, row.id)
             audit(row.kind, "flag", row.id)
             bump(row.kind, "flagged")
+          }
+
+          // 3. Archive resolved branch heads (S-FS4e). Resolution is a
+          // human act with a mechanical trace: someone pushed a new
+          // main-line version superseding the head a branch forked
+          // from — they landed their pick, and the branch head is a
+          // stale fork lying in wait. When a live branch head's fork
+          // point has been superseded on the main line, archive the
+          // branch head; the audit row names both ids (the head as
+          // the entry, the resolving version in the detail). A branch
+          // still based on the current main head is untouched, and
+          // with no labels anywhere this rule never fires.
+          const chains = new Map<string, TeamObjectRow[]>()
+          for (const row of rows) {
+            const key = `${row.container}\n${row.kind}\n${row.name}`
+            const chain = chains.get(key)
+            if (chain) chain.push(row)
+            else chains.set(key, [row])
+          }
+          for (const chain of chains.values()) {
+            const chainById = new Map(chain.map((row) => [row.id, row]))
+            const heads = teamObjectHeadsByLine(chain)
+            const mainHead = heads.get(null)
+            if (!mainHead || mainHead.status !== "active") continue
+            for (const [line, head] of heads) {
+              if (line === null || head.status !== "active") continue
+              // Walk the branch segment up to its fork point: the
+              // main-line row the branch's first version superseded.
+              let forkPoint: TeamObjectRow | undefined = head
+              const seen = new Set<string>()
+              while (
+                forkPoint &&
+                teamObjectLineOf(forkPoint, chainById) === line &&
+                !seen.has(forkPoint.id)
+              ) {
+                seen.add(forkPoint.id)
+                forkPoint = forkPoint.supersedes ? chainById.get(forkPoint.supersedes) : undefined
+              }
+              if (!forkPoint || forkPoint.id === mainHead.id) continue
+              if (teamObjectLineOf(forkPoint, chainById) !== null) continue
+              const resolver = chain.find(
+                (row) => row.supersedes === forkPoint.id && teamObjectLineOf(row, chainById) === null,
+              )
+              if (!resolver) continue
+              head.status = "archived"
+              head.updated_at = input.now
+              head.seq = nextTeamObjectSeq(teamId)
+              archiveTeamObject.run(head.updated_at, head.seq, teamId, head.id)
+              insertTeamMemoryAudit.run(
+                teamId,
+                head.kind,
+                "dreaming",
+                "archive",
+                head.id,
+                JSON.stringify({ reason: "branch_resolved", branch: line, resolved_by: resolver.id }),
+                input.now,
+              )
+              bump(head.kind, "archived")
+            }
           }
         })()
         setSetting.run(
