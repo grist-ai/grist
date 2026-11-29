@@ -277,6 +277,12 @@ const Root = Spec.make(typeof OPENCODE_CLI_NAME === "string" ? OPENCODE_CLI_NAME
               Flag.withDescription("Skill description, for files whose frontmatter has none"),
               Flag.optional,
             ),
+            branch: Flag.String("branch").pipe(
+              Flag.withDescription(
+                "Publish on a branch line with this label (skills and agent definitions): the first publish forks from the current head, later ones continue the branch",
+              ),
+              Flag.optional,
+            ),
             global: Flag.Boolean("global").pipe(
               Flag.withDescription("Publish to the team-global container instead of this repo's"),
               Flag.withDefault(false),

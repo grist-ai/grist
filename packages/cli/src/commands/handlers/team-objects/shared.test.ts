@@ -23,6 +23,7 @@ function status(
     pendingCount: 1,
     pushedCount: 3,
     rejectedCount: 0,
+    branchPins: {},
     teamRoot: "/repo/.grist/team",
     globalRoot: "/repo/.grist/team-global",
     ...overrides,
