@@ -79,6 +79,10 @@ export type TeamObjectManifestEntry = {
   hash: string
   path: string
   authorUserId: string
+  /** The line the materialized head belongs to (S-FS4e); absent is
+   * the main line. Recorded so publish can fork or continue the line
+   * that is actually on disk. */
+  branch?: string
 }
 
 /**
@@ -87,7 +91,10 @@ export type TeamObjectManifestEntry = {
  * Its cursor lives in the objects' own per-team seq space — it must
  * never share or move the memory `cursor` above, nor be moved by it.
  * Keys for `pushedHeads` and `manifest` are chain keys
- * (`<kind>:<container>:<name>`, see team-objects.ts).
+ * (`<kind>:<container>:<name>`, see team-objects.ts). Branch state
+ * (S-FS4e) rides here too: the per-kind materialization pins and the
+ * per-line pushed heads — ids and labels only, never bodies, like
+ * everything else in this journal.
  */
 export type TeamObjectJournal = {
   cursor: number
@@ -96,6 +103,15 @@ export type TeamObjectJournal = {
   rejected: Record<string, { reason: string; at: number }>
   /** Chain key → object id of the last head this repo pushed (supersedes wiring for edits). */
   pushedHeads: Record<string, string>
+  /** Chain key → branch label → object id of the last head this repo
+   * pushed on that line (S-FS4e supersedes wiring for branch edits;
+   * the main line's wiring stays in pushedHeads). */
+  pushedBranchHeads: Record<string, Record<string, string>>
+  /** Per-kind branch pins (S-FS4e): kind → branch label whose heads
+   * materialize for chains of that kind in this repo. Absent is the
+   * main line. A pin is a deliberate local choice; without one, branch
+   * heads never land on disk — branches must not surprise a run. */
+  branchPins: Partial<Record<TeamObjectKind, string>>
   /** Chain key → what is currently materialized on disk. */
   manifest: Record<string, TeamObjectManifestEntry>
   lastPushAt?: number
@@ -104,7 +120,16 @@ export type TeamObjectJournal = {
 }
 
 export function defaultTeamObjectJournal(): TeamObjectJournal {
-  return { cursor: 0, pending: [], pushed: {}, rejected: {}, pushedHeads: {}, manifest: {} }
+  return {
+    cursor: 0,
+    pending: [],
+    pushed: {},
+    rejected: {},
+    pushedHeads: {},
+    pushedBranchHeads: {},
+    branchPins: {},
+    manifest: {},
+  }
 }
 
 export type TeamSyncState = {
@@ -158,6 +183,11 @@ function normalizeObjectJournal(raw: unknown): TeamObjectJournal {
     pushed: journal.pushed && typeof journal.pushed === "object" ? journal.pushed : {},
     rejected: journal.rejected && typeof journal.rejected === "object" ? journal.rejected : {},
     pushedHeads: journal.pushedHeads && typeof journal.pushedHeads === "object" ? journal.pushedHeads : {},
+    pushedBranchHeads:
+      journal.pushedBranchHeads && typeof journal.pushedBranchHeads === "object"
+        ? journal.pushedBranchHeads
+        : {},
+    branchPins: journal.branchPins && typeof journal.branchPins === "object" ? journal.branchPins : {},
     manifest: journal.manifest && typeof journal.manifest === "object" ? journal.manifest : {},
     lastPushAt: typeof journal.lastPushAt === "number" ? journal.lastPushAt : undefined,
     lastPullAt: typeof journal.lastPullAt === "number" ? journal.lastPullAt : undefined,
