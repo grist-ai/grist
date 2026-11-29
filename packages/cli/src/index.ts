@@ -81,6 +81,11 @@ const Handlers = Runtime.handlers(Commands, {
     publish: () => import("./commands/handlers/team-objects/publish"),
     status: () => import("./commands/handlers/team-objects/status"),
     export: () => import("./commands/handlers/team-objects/export"),
+    acl: {
+      list: () => import("./commands/handlers/team-objects/acl-list"),
+      grant: () => import("./commands/handlers/team-objects/acl-grant"),
+      revoke: () => import("./commands/handlers/team-objects/acl-revoke"),
+    },
   },
   listener: {
     enable: () => import("./commands/handlers/listener/enable"),

@@ -25,6 +25,7 @@ import {
   type TeamMemoryAuditRow,
   type TeamMemoryPushInput,
   type TeamMemoryRow,
+  type TeamContainerAccess,
   type TeamObjectKind,
   type TeamObjectPushInput,
   type TeamObjectRow,
@@ -239,6 +240,8 @@ const LISTENER_RUNNER_RATE_LIMIT = { limit: 600, windowMs: 3_600_000 }
  */
 const INBOX_POST_RATE_LIMIT = { limit: 600, windowMs: 3_600_000 }
 const INBOX_DECIDE_RATE_LIMIT = { limit: 120, windowMs: 3_600_000 }
+/** ACL changes are deliberate admin acts, never a hot path (S-FS4a). */
+const ACL_CHANGE_RATE_LIMIT = { limit: 120, windowMs: 3_600_000 }
 const INBOX_QUESTION_MAX_CHARS = 2000
 const INBOX_ANSWER_MAX_CHARS = 4000
 const HOURLY_ABUSE_USD = 2
@@ -1253,7 +1256,7 @@ export function createGateway(opts: GatewayOptions = {}) {
       const containers = Array.isArray(body?.containers)
         ? body.containers.filter((c): c is string => typeof c === "string")
         : undefined
-      const pulled = store.pullTeamMemory(mine.team.id, sinceSeq, containers)
+      const pulled = store.pullTeamMemory(mine.team.id, sinceSeq, containers, { uid })
       return json(200, {
         entries: pulled.entries.map(publicTeamMemoryEntry),
         tombstones: pulled.tombstones,
@@ -1329,12 +1332,16 @@ export function createGateway(opts: GatewayOptions = {}) {
 
     if (pathname === "/v1/team-memory/list") {
       const body = await readJson(req)
-      const rows = store.listTeamMemory(mine.team.id, {
-        container: typeof body?.container === "string" ? body.container : undefined,
-        outcome: typeof body?.outcome === "string" ? body.outcome : undefined,
-        authorUserId: typeof body?.author_user_id === "string" ? body.author_user_id : undefined,
-        limit: typeof body?.limit === "number" ? body.limit : undefined,
-      })
+      const rows = store.listTeamMemory(
+        mine.team.id,
+        {
+          container: typeof body?.container === "string" ? body.container : undefined,
+          outcome: typeof body?.outcome === "string" ? body.outcome : undefined,
+          authorUserId: typeof body?.author_user_id === "string" ? body.author_user_id : undefined,
+          limit: typeof body?.limit === "number" ? body.limit : undefined,
+        },
+        { uid },
+      )
       // The dashboard browser (spec v2 §11) also carries team-wide counts
       // and the last policy ("Dreaming") run — totals across all entries,
       // not just this page of the list.
@@ -1502,6 +1509,101 @@ export function createGateway(opts: GatewayOptions = {}) {
     }
 
     if (!mine) return json(409, { error: "not in a team" })
+
+    if (pathname === "/v1/team-objects/acl") {
+      // A container's ACL (S-FS4a): readable by any member — access
+      // policy is team-visible, like the listener ceiling. The
+      // response carries every container the team has (the editor's
+      // working set) and the caller's own effective access, so a
+      // surface can say what the caller may do without guessing.
+      const body = await readJson(req)
+      const container = typeof body?.container === "string" ? body.container : ""
+      if (!container || container.length > 256) {
+        return json(400, { error: "a container is required" })
+      }
+      return json(200, {
+        container,
+        containers: store.listTeamContainers(mine.team.id),
+        grants: store.listTeamContainerAcls(mine.team.id, container),
+        your_access: store.teamContainerAccess(mine.team.id, container, uid),
+      })
+    }
+
+    if (pathname === "/v1/team-objects/acl/grant" || pathname === "/v1/team-objects/acl/revoke") {
+      // Changing an ACL is an account-holder act, like enabling a
+      // listener or deciding an inbox item: a delegated API key (an
+      // agent's credential) can propose content, but only a human's
+      // own credential narrows or widens a teammate's access. The
+      // dashboard reaches this with its Firebase Bearer (keyId null),
+      // the CLI with the account's invite credential.
+      if (invite.keyKind === "connector") {
+        return json(403, { error: "connector keys cannot modify container ACLs" })
+      }
+      if (invite.keyId !== null) {
+        return json(403, {
+          error:
+            "ACL changes require the account holder's own credential — a delegated API key cannot change access",
+          reason: "acl_change_requires_account_auth",
+        })
+      }
+      if (!allowWindow(`aclchange:${uid}`, ACL_CHANGE_RATE_LIMIT.limit, ACL_CHANGE_RATE_LIMIT.windowMs)) {
+        return json(429, { error: "too many ACL changes — try again later" })
+      }
+      const body = await readJson(req)
+      const container = typeof body?.container === "string" ? body.container : ""
+      if (!container || container.length > 256) {
+        return json(400, { error: "a container is required" })
+      }
+      const targetUserId = typeof body?.user_id === "string" ? body.user_id : ""
+      if (!targetUserId) return json(400, { error: "user_id is required" })
+      const target = store.getAccountByUserId(targetUserId)
+      if (!target) return json(404, { error: "no user with that ID" })
+      if (pathname === "/v1/team-objects/acl/grant") {
+        const access = body?.access
+        if (access !== "read" && access !== "write" && access !== "admin") {
+          return json(400, { error: "access must be read, write or admin" })
+        }
+        const granted = store.setTeamContainerAclGrant({
+          teamId: mine.team.id,
+          container,
+          actorUid: uid,
+          targetUid: target.firebase_uid,
+          access: access as TeamContainerAccess,
+        })
+        if (!granted.ok) {
+          if (granted.reason === "not_member") {
+            return json(409, { error: "that user is not in your team" })
+          }
+          if (granted.reason === "owner_always_admin") {
+            return json(409, { error: "the team owner is always a container admin" })
+          }
+          return json(403, {
+            error: "only the team owner or a container admin can change this ACL",
+          })
+        }
+      } else {
+        const revoked = store.revokeTeamContainerAclGrant({
+          teamId: mine.team.id,
+          container,
+          actorUid: uid,
+          targetUid: target.firebase_uid,
+        })
+        if (!revoked.ok) {
+          if (revoked.reason === "not_found") {
+            return json(404, { error: "that member holds no grant in this container" })
+          }
+          return json(403, {
+            error: "only the team owner or a container admin can change this ACL",
+          })
+        }
+      }
+      return json(200, {
+        ok: true,
+        container,
+        grants: store.listTeamContainerAcls(mine.team.id, container),
+        your_access: store.teamContainerAccess(mine.team.id, container, uid),
+      })
+    }
 
     if (pathname === "/v1/team-objects/push") {
       if (invite.keyKind === "connector") {
@@ -1767,9 +1869,14 @@ export function createGateway(opts: GatewayOptions = {}) {
         ? normalizeGithubEvent(req.headers.get("x-github-event") ?? "", payload)
         : normalizeGenericEvent(payload)
     const digest = createHash("sha256").update(raw).digest("hex")
+    // System read (no actor): intake evaluates the team's own
+    // definitions, not a member's view of them — container ACLs gate
+    // member reads and writes, never the firing of a listener a human
+    // already enabled (S-FS4a). Author membership is re-checked per
+    // row below, as always.
     const heads = store.listTeamObjects(
       teamId,
-      { uid: "webhook" },
+      undefined,
       { kind: "listener", headOnly: true, limit: 200 },
     )
     let queued = 0
@@ -1832,7 +1939,7 @@ export function createGateway(opts: GatewayOptions = {}) {
     if (firedListeners.length > 0) {
       const workflowHeads = store.listTeamObjects(
         teamId,
-        { uid: "webhook" },
+        undefined,
         { kind: "workflow", headOnly: true, limit: 200 },
       )
       const summary = listenerEventSummary(event)

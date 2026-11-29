@@ -1115,10 +1115,12 @@ async function loadTeam() {
       .join("")
   }
   if (team) {
+    teamAclTeamRole = team.role
     const usage = await teamCall("/v1/teams/usage")
     if (gen !== teamLoad) return
     void loadTeamMemory()
     void loadTeamObjects()
+    void loadTeamAcl()
     document.getElementById("team-usage-total").textContent =
       `$${Number(usage.data.total_spent_usd ?? 0).toFixed(2)} spent by the team in total.`
     document.getElementById("team-usage").innerHTML = (usage.data.members ?? [])
@@ -1432,6 +1434,109 @@ document.getElementById("team-objects-list")?.addEventListener("click", async (e
   }
   document.getElementById("team-objects-msg").textContent =
     result.data.error ?? "Couldn’t remove that object."
+})
+
+/**
+ * Container access editor (S-FS4a): one container's grant list, over
+ * /v1/team-objects/acl — readable by every member, changeable only by
+ * the team owner or a container admin, which the form's visibility
+ * reflects (the gateway enforces it regardless of what renders).
+ * With no list, the panel says so plainly: membership is the access
+ * control, and only the owner can start a list.
+ */
+let teamAclLoad = 0
+let teamAclContainer = ""
+let teamAclTeamRole = ""
+
+async function loadTeamAcl() {
+  const input = document.getElementById("team-acl-container")
+  const container = (input.value.trim() || teamAclContainer).trim()
+  if (!container) {
+    document.getElementById("team-acl-summary").textContent =
+      "Pick a container to see its access list."
+    return
+  }
+  teamAclContainer = container
+  input.value = container
+  const gen = ++teamAclLoad
+  const result = await teamCall("/v1/team-objects/acl", { container })
+  if (gen !== teamAclLoad) return
+  const msg = document.getElementById("team-acl-msg")
+  if (result.status !== 200) {
+    msg.textContent = result.data.error ?? "Couldn’t load the access list."
+    return
+  }
+  msg.textContent = ""
+  const datalist = document.getElementById("team-acl-containers")
+  datalist.innerHTML = (result.data.containers ?? [])
+    .map((name) => `<option value="${escapeHtml(name)}"></option>`)
+    .join("")
+  const grants = result.data.grants ?? []
+  const access = result.data.your_access
+  const canManage = teamAclTeamRole === "owner" || access === "admin"
+  document.getElementById("team-acl-grant-form").hidden = !canManage
+  document.getElementById("team-acl-summary").textContent =
+    access === null
+      ? `No access list on ${container} — every member can read and publish here. Your access: full (membership baseline).`
+      : access === "none"
+        ? `${container} has an access list and you are not on it. Your access: none.`
+        : `${container} has an access list. Your access: ${access}.`
+  document.getElementById("team-acl-list").innerHTML = grants.length
+    ? grants
+        .map(
+          (grant) => `<article class="admin-row">
+          <code>${escapeHtml(grant.user_id ?? "—")}</code>
+          <span>${escapeHtml(grant.access)}</span>
+          <span>set by <code>${escapeHtml(grant.updated_by_user_id ?? "—")}</code> · ${new Date(grant.updated_at).toLocaleDateString()}</span>
+          ${canManage ? `<button class="text-btn" type="button" data-acl-revoke="${escapeHtml(grant.user_id ?? "")}">Revoke</button>` : ""}
+        </article>`,
+        )
+        .join("")
+    : `<p class="muted">No grants — no access list on this container.</p>`
+}
+
+document.getElementById("team-acl-form")?.addEventListener("submit", (event) => {
+  event.preventDefault()
+  teamAclContainer = document.getElementById("team-acl-container").value.trim()
+  void loadTeamAcl()
+})
+
+document.getElementById("team-acl-grant-form")?.addEventListener("submit", async (event) => {
+  event.preventDefault()
+  const userId = document.getElementById("team-acl-user").value.trim()
+  const access = document.getElementById("team-acl-access").value
+  const msg = document.getElementById("team-acl-grant-msg")
+  if (!teamAclContainer || !userId) {
+    msg.textContent = "Pick a container and name a member first."
+    return
+  }
+  const result = await teamCall("/v1/team-objects/acl/grant", {
+    container: teamAclContainer,
+    user_id: userId,
+    access,
+  })
+  if (result.status !== 200) {
+    msg.textContent = result.data.error ?? "Couldn’t record that grant."
+    return
+  }
+  msg.textContent = "Granted."
+  document.getElementById("team-acl-user").value = ""
+  void loadTeamAcl()
+})
+
+document.getElementById("team-acl-list")?.addEventListener("click", async (event) => {
+  const button = event.target.closest("[data-acl-revoke]")
+  if (!button) return
+  const result = await teamCall("/v1/team-objects/acl/revoke", {
+    container: teamAclContainer,
+    user_id: button.getAttribute("data-acl-revoke"),
+  })
+  if (result.status === 200) {
+    void loadTeamAcl()
+    return
+  }
+  document.getElementById("team-acl-msg").textContent =
+    result.data.error ?? "Couldn’t revoke that grant."
 })
 
 async function loadModels() {

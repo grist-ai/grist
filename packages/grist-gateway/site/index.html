@@ -1331,6 +1331,46 @@ grist run --format json --auto -s "$SESSION_ID" "Continue: …" &lt; /dev/null</
           </form>
           <section class="admin-list" id="team-objects-list"></section>
           </div>
+          <div id="team-acl-panel">
+          <h2>Container access</h2>
+          <p class="muted">
+            By default every member can read and publish in every
+            container — membership is the access control. An access
+            list narrows that for one container: read can pull and
+            browse, write can also publish, admin can also remove
+            objects and edit the list. Memory capture is never
+            narrowed — a member's verified lessons always land; only
+            reading them back follows the list. The team owner is
+            always an admin, list or no list.
+          </p>
+          <form id="team-acl-form" class="key-form">
+            <div>
+              <label for="team-acl-container">Container</label>
+              <input id="team-acl-container" maxlength="256" placeholder="repo…" autocomplete="off" list="team-acl-containers" />
+              <datalist id="team-acl-containers"></datalist>
+            </div>
+            <button class="btn" type="submit">View access</button>
+            <span class="muted" id="team-acl-msg" role="status"></span>
+          </form>
+          <p class="muted" id="team-acl-summary"></p>
+          <section class="admin-list" id="team-acl-list"></section>
+          <form id="team-acl-grant-form" class="key-form" hidden>
+            <div>
+              <label for="team-acl-user">Member user ID</label>
+              <input id="team-acl-user" maxlength="32" placeholder="gu_…" autocomplete="off" />
+            </div>
+            <div>
+              <label for="team-acl-access">Access</label>
+              <select id="team-acl-access">
+                <option value="read">read</option>
+                <option value="write">write</option>
+                <option value="admin">admin</option>
+              </select>
+            </div>
+            <button class="btn" type="submit">Grant</button>
+            <span class="muted" id="team-acl-grant-msg" role="status"></span>
+          </form>
+          </div>
         </section>
         <section class="install">
           <h2>Notifications</h2>

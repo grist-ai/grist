@@ -1,7 +1,10 @@
 import { describe, expect, test } from "bun:test"
 import {
+  formatTeamContainerAcl,
+  formatTeamContainerAclChange,
   formatTeamExportSummary,
   formatTeamObjectsStatus,
+  teamContainerAclJson,
   teamExportSummaryJson,
   teamObjectsStatusJson,
   type TeamExportSummary,
@@ -66,6 +69,70 @@ describe("team-objects status rendering", () => {
       materialized: [{ kind: "skill", name: "deploy-check", id: "obj_1", author_user_id: "gu_teammate1" }],
       last_pull_at: "2023-11-14T22:13:20.000Z",
     })
+  })
+})
+
+describe("team-objects acl rendering", () => {
+  const grant = {
+    user_id: "gu_b",
+    access: "read" as const,
+    updated_by_user_id: "gu_a",
+    updated_at: 1_700_000_000_000,
+  }
+
+  test("no access list reads as the membership baseline", () => {
+    const text = formatTeamContainerAcl({
+      container: "repo-x",
+      containers: ["repo-x"],
+      grants: [],
+      your_access: null,
+    })
+    expect(text).toContain("Container access for repo-x")
+    expect(text).toContain("no access list (membership baseline)")
+    expect(text).toContain("every team member can read and publish here")
+  })
+
+  test("grants render with the caller's own access and other containers", () => {
+    const text = formatTeamContainerAcl({
+      container: "repo-x",
+      containers: ["repo-x", "team:global"],
+      grants: [grant],
+      your_access: "none",
+    })
+    expect(text).toContain("Your access: none")
+    expect(text).toContain("gu_b  read  (set by gu_a, 2023-11-14T22:13:20.000Z)")
+    expect(text).toContain("Other containers: team:global")
+  })
+
+  test("json shape carries levels verbatim", () => {
+    const json = teamContainerAclJson({
+      container: "repo-x",
+      containers: ["repo-x"],
+      grants: [grant],
+      your_access: "admin",
+    })
+    expect(json).toEqual({
+      container: "repo-x",
+      containers: ["repo-x"],
+      your_access: "admin",
+      grants: [
+        {
+          user_id: "gu_b",
+          access: "read",
+          updated_by_user_id: "gu_a",
+          updated_at: "2023-11-14T22:13:20.000Z",
+        },
+      ],
+    })
+  })
+
+  test("a revoke that empties the list says the baseline is back", () => {
+    const text = formatTeamContainerAclChange(
+      { container: "repo-x", grants: [], your_access: "admin" },
+      "Revoked gu_b's grant in container repo-x.",
+    )
+    expect(text).toContain("Revoked gu_b's grant in container repo-x.")
+    expect(text).toContain("back to the membership baseline")
   })
 })
 

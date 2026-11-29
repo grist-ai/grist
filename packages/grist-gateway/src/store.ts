@@ -258,11 +258,54 @@ export type TeamObjectPushResult =
   | { status: "stored"; object: TeamObjectRow; replayed: boolean }
   | {
       status: "rejected"
-      reason: "archived" | "id_conflict" | "name_taken" | "stale_head" | "supersedes_not_found"
+      reason:
+        | "archived"
+        | "id_conflict"
+        | "name_taken"
+        | "stale_head"
+        | "supersedes_not_found"
+        | "not_authorized"
     }
 
 /** A list-surface object row: the row plus whether it is its chain's tip. */
 export type TeamObjectListRow = TeamObjectRow & { is_head: number }
+
+/**
+ * Per-container access levels (S-FS4a, filesystem S-FS4 spec §2):
+ * `read` pulls/lists/materializes only, `write` adds pushing new
+ * object versions, `admin` adds removing objects and editing the
+ * container's ACL. Memory capture is never gated by these levels —
+ * only reads are (rule 4).
+ */
+export type TeamContainerAccess = "read" | "write" | "admin"
+
+/** One row of `team_container_acls`: a member's grant in one container. */
+export type TeamContainerAclRow = {
+  team_id: string
+  container: string
+  member_uid: string
+  access: TeamContainerAccess
+  updated_by: string
+  updated_at: number
+}
+
+/** One grant as the API surfaces it — public user IDs only, exactly
+ * like the member list; firebase uids never leave the server. */
+export type TeamContainerAclGrant = {
+  user_id: string | null
+  access: TeamContainerAccess
+  updated_by_user_id: string | null
+  updated_at: number
+}
+
+/**
+ * A caller's effective access to one container: an access level when
+ * a grant (or ownership) decides it, `null` when the container carries
+ * no ACL at all — membership is the whole access control, the pre-RBAC
+ * behavior — and `"none"` when an ACL exists and the caller holds no
+ * grant in it. An ACL only ever narrows membership (spec §2 rule 2).
+ */
+export type TeamContainerEffectiveAccess = TeamContainerAccess | "none" | null
 
 /**
  * The team-admin ceiling on listener envelopes (next-block spec §6.4,
@@ -733,6 +776,15 @@ export function openGatewayStore(filePath = ":memory:", opts?: { masterKey?: Buf
     CREATE INDEX IF NOT EXISTS team_objects_team_seq ON team_objects(team_id, seq);
     CREATE INDEX IF NOT EXISTS team_objects_chain
       ON team_objects(team_id, container, kind, name);
+    CREATE TABLE IF NOT EXISTS team_container_acls (
+      team_id TEXT NOT NULL,
+      container TEXT NOT NULL,
+      member_uid TEXT NOT NULL,
+      access TEXT NOT NULL,
+      updated_by TEXT NOT NULL,
+      updated_at INTEGER NOT NULL,
+      PRIMARY KEY (team_id, container, member_uid)
+    );
     CREATE TABLE IF NOT EXISTS webhook_deliveries (
       team_id TEXT NOT NULL,
       source TEXT NOT NULL,
@@ -1065,6 +1117,31 @@ export function openGatewayStore(filePath = ":memory:", opts?: { masterKey?: Buf
   const countTeamObjectsTotal = db.prepare(
     `SELECT COUNT(*) AS n FROM team_objects WHERE team_id = ?`,
   )
+  const selectContainerAclGrants = db.prepare(
+    `SELECT * FROM team_container_acls WHERE team_id = ? AND container = ? ORDER BY member_uid ASC`,
+  )
+  const selectContainerAclGrantViews = db.prepare(
+    `SELECT g.access, g.updated_at, a.user_id AS user_id, u.user_id AS updated_by_user_id
+     FROM team_container_acls g
+     JOIN accounts a ON a.firebase_uid = g.member_uid
+     LEFT JOIN accounts u ON u.firebase_uid = g.updated_by
+     WHERE g.team_id = ? AND g.container = ? ORDER BY a.user_id ASC`,
+  )
+  const upsertContainerAclGrant = db.prepare(
+    `INSERT INTO team_container_acls (team_id, container, member_uid, access, updated_by, updated_at)
+     VALUES (?, ?, ?, ?, ?, ?)
+     ON CONFLICT(team_id, container, member_uid) DO UPDATE SET
+       access = excluded.access, updated_by = excluded.updated_by, updated_at = excluded.updated_at`,
+  )
+  const deleteContainerAclGrant = db.prepare(
+    `DELETE FROM team_container_acls WHERE team_id = ? AND container = ? AND member_uid = ?`,
+  )
+  const selectTeamContainers = db.prepare(
+    `SELECT container FROM team_objects WHERE team_id = ?
+     UNION SELECT container FROM team_memory_entries WHERE team_id = ?
+     UNION SELECT container FROM team_container_acls WHERE team_id = ?
+     ORDER BY container ASC`,
+  )
   // A session "exists for a team" (artifact provenance, filesystem spec
   // v1 §5) when a memory entry the team holds was captured in it — the
   // session id rides in the entry's metadata (spec v2 §5). The gateway
@@ -1259,18 +1336,73 @@ export function openGatewayStore(filePath = ":memory:", opts?: { masterKey?: Buf
     return (maxTeamObjectSeq.get(teamId) as { max_seq: number }).max_seq + 1
   }
 
+  /** A member's public user ID from their uid — audit details and API
+   * surfaces speak in user IDs; uids stay server-side. */
+  function publicUserId(uid: string): string | null {
+    return (selectAccount.get(uid) as AccountRow | undefined)?.user_id ?? null
+  }
+
+  /**
+   * A caller's effective access to one container (S-FS4a, S-FS4 spec
+   * §2), resolved from data that already exists: the caller's
+   * membership row and the container's grant rows.
+   *
+   * - The team owner is `admin` on every container, ACL or not — an
+   *   ACL can never lock the owner out of their own team (rule 5).
+   * - No grant rows on the container → `null`: membership is the
+   *   whole access control, exactly the pre-RBAC behavior (rule 1).
+   *   This is also the answer for a caller with no membership in the
+   *   team at all: every member-facing path derives the team FROM
+   *   the caller's membership, so an actor tested against a team's
+   *   rows through those paths is always a member, and where no ACL
+   *   exists the ACL layer has nothing to add.
+   * - Grant rows exist → the caller's own grant, or `"none"` when
+   *   they hold none — including a caller who is no longer (or never
+   *   was) a member of this team: an ACL narrows membership, never
+   *   widens it (rule 2), so a stray grant row naming a non-member
+   *   grants them exactly nothing.
+   *
+   * Membership is re-read on every call, so a removal (or a grant
+   * change) takes effect on the very next request — the standing
+   * team invariant, now covering ACLs too.
+   */
+  function containerAccessFor(
+    teamId: string,
+    container: string,
+    actorUid: string,
+  ): TeamContainerEffectiveAccess {
+    const membership = selectMembership.get(actorUid) as TeamMemberRow | undefined
+    const inTeam = membership?.team_id === teamId
+    if (inTeam && membership.role === "owner") return "admin"
+    const grants = selectContainerAclGrants.all(teamId, container) as TeamContainerAclRow[]
+    if (grants.length === 0) return null
+    if (!inTeam) return "none"
+    const mine = grants.find((grant) => grant.member_uid === actorUid)
+    return mine ? mine.access : "none"
+  }
+
   /**
    * The D-FS5 predicate seam (filesystem spec v1 §8): every object read
-   * path funnels through here, so per-container ACLs — and later
-   * initiator-scoped permissions — slot in as a predicate over data that
-   * already exists (author_uid, container) without API or client changes.
-   * In v1, team membership is the whole access control, so any row in the
-   * caller's team is visible to them.
+   * path funnels through here. Since S-FS4a the predicate is the
+   * per-container ACL: a row is visible when the caller's effective
+   * access to its container is anything but `"none"` — an access
+   * level, or the membership baseline of an ACL-free container.
+   * Initiator-scoped permissions slot in here later the same way.
    */
-  function teamObjectVisibleTo(row: TeamObjectRow, actor: { uid: string }): boolean {
-    // v1: membership is the whole access control — reads reach this
-    // predicate only with rows already scoped to the actor's team.
-    return true
+  function teamObjectVisibleTo(
+    row: { team_id: string; container: string },
+    actor: { uid: string },
+  ): boolean {
+    return containerAccessFor(row.team_id, row.container, actor.uid) !== "none"
+  }
+
+  /** Memory reads follow the same predicate as object reads (S-FS4
+   * spec §2 rule 4). Memory capture/push never consults it. */
+  function teamMemoryVisibleTo(
+    row: { team_id: string; container: string },
+    actor: { uid: string },
+  ): boolean {
+    return containerAccessFor(row.team_id, row.container, actor.uid) !== "none"
   }
 
   /** The tip of a supersede chain: the row no other chain row supersedes. */
@@ -2371,11 +2503,20 @@ export function openGatewayStore(filePath = ":memory:", opts?: { masterKey?: Buf
      * Incremental pull for one team (spec v2 §6): active entries with
      * seq > sinceSeq in seq order, plus the ids archived since sinceSeq so
      * local mirrors converge. An optional container filter scopes both.
+     *
+     * When an actor is given, per-container ACLs filter the read
+     * (S-FS4a, spec §2 rule 4): entries in containers the actor cannot
+     * read are withheld, and — as with objects — every non-archived
+     * entry in an unreadable container is re-asserted as a tombstone
+     * on every pull, so a mirror that already holds it converges when
+     * a grant is revoked. Internal callers (the policy sweep) pass no
+     * actor and see the team's full evidence, as before.
      */
     pullTeamMemory(
       teamId: string,
       sinceSeq: number,
       containers?: string[],
+      actor?: { uid: string },
     ): { entries: TeamMemoryRow[]; tombstones: string[]; nextSeq: number } {
       const scope = containers && containers.length > 0 ? containers : undefined
       const marks = scope ? scope.map(() => "?").join(", ") : ""
@@ -2411,9 +2552,36 @@ export function openGatewayStore(filePath = ":memory:", opts?: { masterKey?: Buf
               )
               .all(teamId, sinceSeq)
       ) as { id: string }[]
+      if (!actor) {
+        return {
+          entries,
+          tombstones: tombstones.map((row) => row.id),
+          nextSeq: (maxTeamMemorySeq.get(teamId) as { max_seq: number }).max_seq,
+        }
+      }
+      const concealed = (
+        scope
+          ? db
+              .prepare(
+                `SELECT id, container FROM team_memory_entries
+                 WHERE team_id = ? AND status != 'archived' AND container IN (${marks})`,
+              )
+              .all(teamId, ...scope)
+          : db
+              .prepare(
+                `SELECT id, container FROM team_memory_entries
+                 WHERE team_id = ? AND status != 'archived'`,
+              )
+              .all(teamId)
+      ) as { id: string; container: string }[]
       return {
-        entries,
-        tombstones: tombstones.map((row) => row.id),
+        entries: entries.filter((row) => teamMemoryVisibleTo(row, actor)),
+        tombstones: [
+          ...tombstones.map((row) => row.id),
+          ...concealed
+            .filter((row) => !teamMemoryVisibleTo({ team_id: teamId, container: row.container }, actor))
+            .map((row) => row.id),
+        ],
         nextSeq: (maxTeamMemorySeq.get(teamId) as { max_seq: number }).max_seq,
       }
     },
@@ -2443,10 +2611,16 @@ export function openGatewayStore(filePath = ":memory:", opts?: { masterKey?: Buf
       return { ok: true }
     },
 
-    /** Browse a team's memory (dashboard + CLI surface), newest first. */
+    /**
+     * Browse a team's memory (dashboard + CLI surface), newest first.
+     * With an actor, rows in containers the actor cannot read are
+     * filtered out (S-FS4a) — the same predicate as the pull. Without
+     * one (the policy sweep's reads), the team's full list is returned.
+     */
     listTeamMemory(
       teamId: string,
       filters?: { container?: string; outcome?: string; authorUserId?: string; limit?: number },
+      actor?: { uid: string },
     ): TeamMemoryRow[] {
       const clauses = ["team_id = ?"]
       const params: (string | number)[] = [teamId]
@@ -2463,12 +2637,13 @@ export function openGatewayStore(filePath = ":memory:", opts?: { masterKey?: Buf
         params.push(filters.authorUserId)
       }
       const limit = Math.min(200, Math.max(1, Math.floor(filters?.limit ?? 100)))
-      return db
+      const rows = db
         .prepare(
           `SELECT * FROM team_memory_entries WHERE ${clauses.join(" AND ")}
            ORDER BY created_at DESC, seq DESC LIMIT ?`,
         )
         .all(...params, limit) as TeamMemoryRow[]
+      return actor ? rows.filter((row) => teamMemoryVisibleTo(row, actor)) : rows
     },
 
     /** The audit trail for a team's memory (spec v2 §7): who did what to
@@ -2523,6 +2698,16 @@ export function openGatewayStore(filePath = ":memory:", opts?: { masterKey?: Buf
       actor: { uid: string; userId: string | null },
       input: TeamObjectPushInput,
     ): TeamObjectPushResult {
+      // Per-container ACL (S-FS4a): pushing is a write, so a caller
+      // whose effective access to the object's container is short of
+      // `write` — a read grant, or no grant in an ACL'd container —
+      // is rejected before any chain logic runs, in the same
+      // rejection shape as every other push refusal. Containers with
+      // no ACL keep the membership baseline (any member writes).
+      const access = containerAccessFor(teamId, input.container, actor.uid)
+      if (access === "none" || access === "read") {
+        return { status: "rejected", reason: "not_authorized" }
+      }
       const at = Date.now()
       let result: TeamObjectPushResult | undefined
       db.transaction(() => {
@@ -2648,19 +2833,51 @@ export function openGatewayStore(filePath = ":memory:", opts?: { masterKey?: Buf
       const tombstones = db
         .prepare(`SELECT id FROM team_objects WHERE ${where} AND status = 'archived'`)
         .all(...params) as { id: string }[]
+      // Concealment (S-FS4a): a row the caller's container ACL hides
+      // must also LEAVE their mirror. The row's seq does not change
+      // when a grant is revoked, so the incremental feed alone would
+      // never mention it again — instead, every pull re-asserts the
+      // ids of all non-archived rows in scope whose container the
+      // caller cannot read, as tombstones. The harness's existing
+      // tombstone handling deletes the materialized file and manifest
+      // entry; a repeat assertion is a no-op. All versions of a chain
+      // are named, not just the head, so a mirror holding an older
+      // head converges too.
+      const scopeClauses = ["team_id = ?"]
+      const scopeParams: (string | number)[] = [teamId]
+      if (filters?.kinds && filters.kinds.length > 0) {
+        scopeClauses.push(`kind IN (${filters.kinds.map(() => "?").join(", ")})`)
+        scopeParams.push(...filters.kinds)
+      }
+      if (filters?.containers && filters.containers.length > 0) {
+        scopeClauses.push(`container IN (${filters.containers.map(() => "?").join(", ")})`)
+        scopeParams.push(...filters.containers)
+      }
+      const concealed = db
+        .prepare(
+          `SELECT id, container FROM team_objects
+           WHERE ${scopeClauses.join(" AND ")} AND status != 'archived'`,
+        )
+        .all(...scopeParams) as { id: string; container: string }[]
+      const concealedIds = concealed
+        .filter((row) => !teamObjectVisibleTo({ team_id: teamId, container: row.container }, actor))
+        .map((row) => row.id)
       return {
         objects: heads.filter((row) => teamObjectVisibleTo(row, actor)),
-        tombstones: tombstones.map((row) => row.id),
+        tombstones: [...tombstones.map((row) => row.id), ...concealedIds],
         nextSeq: (maxTeamObjectSeq.get(teamId) as { max_seq: number }).max_seq,
       }
     },
 
     /**
      * Remove one object (filesystem spec v1 §6): the author, or a team
-     * owner/admin — memory's semantics exactly. Removal archives the row
-     * and gives it a fresh seq, so the removal travels the pull feed as a
-     * tombstone; the row (and its audit trail) stays server-side.
-     * Idempotent for an already-archived object.
+     * owner/admin — memory's semantics exactly — or, since S-FS4a, a
+     * holder of the `admin` grant on the object's container (spec §2
+     * rule 3: admin is write + remove + edit-the-ACL). A `write` grant
+     * alone confers no remove right the member did not already have.
+     * Removal archives the row and gives it a fresh seq, so the removal
+     * travels the pull feed as a tombstone; the row (and its audit
+     * trail) stays server-side. Idempotent for an already-archived object.
      */
     removeTeamObject(
       teamId: string,
@@ -2669,7 +2886,12 @@ export function openGatewayStore(filePath = ":memory:", opts?: { masterKey?: Buf
     ): { ok: true } | { ok: false; reason: "not_found" | "not_authorized" } {
       const row = selectTeamObjectById.get(teamId, objectId) as TeamObjectRow | undefined
       if (!row) return { ok: false, reason: "not_found" }
-      if (row.author_uid !== actor.uid && actor.role !== "owner" && actor.role !== "admin") {
+      if (
+        row.author_uid !== actor.uid &&
+        actor.role !== "owner" &&
+        actor.role !== "admin" &&
+        containerAccessFor(teamId, row.container, actor.uid) !== "admin"
+      ) {
         return { ok: false, reason: "not_authorized" }
       }
       if (row.status === "archived") return { ok: true }
@@ -2686,10 +2908,19 @@ export function openGatewayStore(filePath = ":memory:", opts?: { masterKey?: Buf
      * first. Unlike pull, list returns every row — heads and retained
      * history alike — each tagged `is_head`, so a chain's full version
      * history is reachable by filtering to one (container, kind, name).
+     *
+     * The actor is optional because this is also the system read:
+     * the webhook intake evaluates the team's listener and workflow
+     * heads through it, and intake is nobody's member read — a
+     * definition's authority was established when a member published
+     * (and a human enabled) it, and the intake re-checks the author's
+     * membership per row itself. Member-facing callers always pass
+     * the actor, and their rows are ACL-filtered (S-FS4a); a system
+     * caller passes none and sees the team's full store.
      */
     listTeamObjects(
       teamId: string,
-      actor: { uid: string },
+      actor: { uid: string } | undefined,
       filters?: {
         container?: string
         kind?: string
@@ -2737,7 +2968,7 @@ export function openGatewayStore(filePath = ":memory:", opts?: { masterKey?: Buf
            ORDER BY created_at DESC, seq DESC LIMIT ?`,
         )
         .all(...params, limit) as TeamObjectListRow[]
-      return rows.filter((row) => teamObjectVisibleTo(row, actor))
+      return actor ? rows.filter((row) => teamObjectVisibleTo(row, actor)) : rows
     },
 
     /** Team-wide object counts for the dashboard browser (filesystem
@@ -2756,6 +2987,127 @@ export function openGatewayStore(filePath = ":memory:", opts?: { masterKey?: Buf
         byKind,
         byStatus,
       }
+    },
+
+    /** A caller's effective access to one container (S-FS4a) — the
+     * value the ACL endpoints report and the dashboard renders. */
+    teamContainerAccess(
+      teamId: string,
+      container: string,
+      uid: string,
+    ): TeamContainerEffectiveAccess {
+      return containerAccessFor(teamId, container, uid)
+    },
+
+    /** Every container the team has content or an ACL in — the ACL
+     * editor's working set. */
+    listTeamContainers(teamId: string): string[] {
+      return (selectTeamContainers.all(teamId, teamId, teamId) as { container: string }[]).map(
+        (row) => row.container,
+      )
+    },
+
+    /** A container's grants, public user IDs only (S-FS4a). */
+    listTeamContainerAcls(teamId: string, container: string): TeamContainerAclGrant[] {
+      return selectContainerAclGrantViews.all(teamId, container) as TeamContainerAclGrant[]
+    },
+
+    /**
+     * Grant (or change) one member's access to one container
+     * (S-FS4a). Authorized callers: the team owner, or a holder of
+     * the container's `admin` grant — nobody else can widen or narrow
+     * access, and a first ACL on a container is therefore always the
+     * owner's act. The target must be a current team member: a grant
+     * for a non-member would be a lie about access they do not have
+     * (an ACL narrows membership, never widens it). Granting to the
+     * owner is refused — their admin is implicit (rule 5), and a row
+     * naming a lesser level would misstate it. Every change writes a
+     * kind `acl` audit row whose detail carries facts only: the
+     * member's public user ID and the level.
+     */
+    setTeamContainerAclGrant(input: {
+      teamId: string
+      container: string
+      actorUid: string
+      targetUid: string
+      access: TeamContainerAccess
+    }): { ok: true } | { ok: false; reason: "not_authorized" | "not_member" | "owner_always_admin" } {
+      const actor = selectMembership.get(input.actorUid) as TeamMemberRow | undefined
+      if (!actor || actor.team_id !== input.teamId) return { ok: false, reason: "not_authorized" }
+      if (
+        actor.role !== "owner" &&
+        containerAccessFor(input.teamId, input.container, input.actorUid) !== "admin"
+      ) {
+        return { ok: false, reason: "not_authorized" }
+      }
+      const target = selectMembership.get(input.targetUid) as TeamMemberRow | undefined
+      if (!target || target.team_id !== input.teamId) return { ok: false, reason: "not_member" }
+      if (target.role === "owner") return { ok: false, reason: "owner_always_admin" }
+      const at = Date.now()
+      db.transaction(() => {
+        upsertContainerAclGrant.run(
+          input.teamId,
+          input.container,
+          input.targetUid,
+          input.access,
+          input.actorUid,
+          at,
+        )
+        insertTeamMemoryAudit.run(
+          input.teamId,
+          "acl",
+          input.actorUid,
+          "grant",
+          input.container,
+          JSON.stringify({
+            member_user_id: publicUserId(input.targetUid),
+            access: input.access,
+          }),
+          at,
+        )
+      })()
+      return { ok: true }
+    },
+
+    /**
+     * Revoke one member's grant in one container (S-FS4a). Same
+     * authorization as granting. Revoking the last grant on a
+     * container dissolves its ACL: the container returns to the
+     * membership baseline (rule 1), which the audit row records like
+     * any other change.
+     */
+    revokeTeamContainerAclGrant(input: {
+      teamId: string
+      container: string
+      actorUid: string
+      targetUid: string
+    }): { ok: true } | { ok: false; reason: "not_authorized" | "not_found" } {
+      const actor = selectMembership.get(input.actorUid) as TeamMemberRow | undefined
+      if (!actor || actor.team_id !== input.teamId) return { ok: false, reason: "not_authorized" }
+      if (
+        actor.role !== "owner" &&
+        containerAccessFor(input.teamId, input.container, input.actorUid) !== "admin"
+      ) {
+        return { ok: false, reason: "not_authorized" }
+      }
+      const grants = selectContainerAclGrants.all(input.teamId, input.container) as TeamContainerAclRow[]
+      if (!grants.some((grant) => grant.member_uid === input.targetUid)) {
+        return { ok: false, reason: "not_found" }
+      }
+      const at = Date.now()
+      db.transaction(() => {
+        deleteContainerAclGrant.run(input.teamId, input.container, input.targetUid)
+        insertTeamMemoryAudit.run(
+          input.teamId,
+          "acl",
+          input.actorUid,
+          "revoke",
+          input.container,
+          JSON.stringify({ member_user_id: publicUserId(input.targetUid) }),
+          at,
+        )
+      })()
+      return { ok: true }
     },
 
     /** A team row by id — the webhook intake's tenancy anchor: the team
