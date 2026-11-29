@@ -12,6 +12,7 @@ import {
   formatSubgraph,
   gatewayAuthHeaders,
   loadInviteConfig,
+  publishLocalCodeMap,
   type CodeMapProvider,
   type OutcomeKind,
 } from "@grist-ai/logic"
@@ -328,6 +329,12 @@ export const Plugin = define({
                   cwd: ctx.location.directory,
                   graphPath: codeMapAug,
                 })
+                // Publish-on-generate (S-FS4d): augment just produced a
+                // new snapshot — share it with the team through the
+                // object publish path, riding the repo's sync opt-in.
+                // Fire-and-forget: a failed publish never fails the
+                // augment, and the task-start hook retries it.
+                void publishLocalCodeMap(ctx.location.directory).catch(() => undefined)
                 return {
                   content: `[grist:code-map] augmented: registrations=${stats.registrations} nodesAdded=${stats.nodesAdded} linksAdded=${stats.linksAdded} resolved=${stats.resolved} unresolved=${stats.unresolved} → graphify-out/graph.aug.json now in use`,
                 }

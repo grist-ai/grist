@@ -30,6 +30,7 @@ import {
   loadTeamSyncState,
   mergeRecallHits,
   outcomeForExecution,
+  publishLocalCodeMap,
   queueTeamMemoryPush,
   recallTeamMemory,
   recordTaskUsage,
@@ -367,6 +368,15 @@ export function registerGristHooks(
               // best-effort like the memory stream.
               await syncTeamObjects(directory, { container: recallSink.container }).catch((error) =>
                 gristWarn("[grist:team-objects] sync failed; continuing", error),
+              )
+              // Code maps (FS4 spec §4, S-FS4d): publish-on-generate.
+              // The graph is generated outside Grist (Graphify CLI), so
+              // there is no generation event — this task-start point is
+              // where a fresh snapshot is shared, riding the same
+              // opt-in. The deterministic object id makes an unchanged
+              // graph a no-op. Best-effort like every sync here.
+              await publishLocalCodeMap(directory, { container: recallSink.container }).catch((error) =>
+                gristWarn("[grist:code-map] publish failed; continuing", error),
               )
               teamState = await loadTeamSyncState(directory).catch(() => teamState)
             }

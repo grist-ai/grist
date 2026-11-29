@@ -1154,7 +1154,7 @@ async function loadTeam() {
  * every kind, fed by whichever list responses have landed — memory's
  * counts ride its list call, object kinds ride the objects list call.
  */
-const fsCounts = { memory: 0, skill: 0, agent_definition: 0, artifact: 0, workflow: 0, listener: 0 }
+const fsCounts = { memory: 0, skill: 0, agent_definition: 0, artifact: 0, workflow: 0, listener: 0, code_map: 0 }
 
 function renderFsSummary() {
   const plural = (n, one, many) => `${n} ${n === 1 ? one : many}`
@@ -1164,7 +1164,8 @@ function renderFsSummary() {
     `${plural(fsCounts.agent_definition, "agent definition", "agent definitions")} · ` +
     `${plural(fsCounts.artifact, "artifact", "artifacts")} · ` +
     `${plural(fsCounts.workflow, "workflow", "workflows")} · ` +
-    `${plural(fsCounts.listener, "listener", "listeners")}.`
+    `${plural(fsCounts.listener, "listener", "listeners")} · ` +
+    `${plural(fsCounts.code_map, "code map", "code maps")}.`
 }
 
 let teamMemoryLoad = 0
@@ -1260,6 +1261,7 @@ const FS_OBJECT_LABELS = {
   artifact: "artifact",
   workflow: "workflow",
   listener: "listener",
+  code_map: "code map",
 }
 const FS_OBJECT_TITLES = {
   skill: "Team skills",
@@ -1267,6 +1269,7 @@ const FS_OBJECT_TITLES = {
   artifact: "Team artifacts",
   workflow: "Team workflows",
   listener: "Team listeners",
+  code_map: "Team code maps",
 }
 const FS_OBJECT_EMPTY = {
   skill: "No skills match. Team skills appear here as members publish them.",
@@ -1275,6 +1278,7 @@ const FS_OBJECT_EMPTY = {
   artifact: "No artifacts match. Artifacts appear here as members' harnesses capture run evidence.",
   workflow: "No workflows match. Workflows appear here as members publish them.",
   listener: "No listeners match. Listeners appear here as members publish them.",
+  code_map: "No code maps match. Code maps appear here as members' harnesses share generated snapshots.",
 }
 
 /**
@@ -1320,6 +1324,33 @@ function listenerSummaryHtml(object) {
   if (caps.length) bits.push(`envelope ${caps.join(" · ")}`)
   const enabled = definition.enabled === true
   return `<p class="memory-content"><span class="pill${enabled ? "" : " pill-dim"}">${enabled ? "enabled" : "disabled"}</span> ${bits.join(" · ")}</p>`
+}
+
+/**
+ * A code-map row's summary (FS4 spec §4, S-FS4d): the snapshot is
+ * derived data, so the row leads with its provenance — the commit it
+ * was generated at, the generator version, the graph's size — and its
+ * freshness. The dashboard cannot know a repo's branch head, so the
+ * stale signal is the one the data supports: a non-head snapshot is
+ * stale by construction (a newer snapshot superseded it); the head
+ * is the current snapshot. The tab is read-only — derived data is
+ * regenerated, never edited or removed by hand — so code-map rows
+ * carry no Remove action in the row template below.
+ */
+function codeMapSummaryHtml(object) {
+  const metadata = object.metadata ?? {}
+  const bits = []
+  const sha = typeof object.commit_sha === "string" ? object.commit_sha : metadata.commit_sha
+  if (typeof sha === "string" && sha) bits.push(`commit <code>${escapeHtml(sha.slice(0, 12))}</code>`)
+  if (typeof metadata.generator_version === "string" && metadata.generator_version) {
+    bits.push(`generator <code>${escapeHtml(metadata.generator_version)}</code>`)
+  }
+  if (typeof metadata.node_count === "number") bits.push(`${metadata.node_count} nodes`)
+  if (typeof metadata.edge_count === "number") bits.push(`${metadata.edge_count} edges`)
+  const fresh = object.is_head
+    ? `<span class="pill">current snapshot</span>`
+    : `<span class="pill pill-dim">stale · superseded</span>`
+  return `<p class="memory-content">${fresh} ${bits.join(" · ")}</p>`
 }
 
 function setTeamFsKind(kind) {
@@ -1409,8 +1440,9 @@ async function loadTeamObjects() {
             ${object.supersedes ? `<span>supersedes <code>${escapeHtml(object.supersedes)}</code></span>` : ""}
           </div>
           ${kind === "listener" ? listenerSummaryHtml(object) : ""}
+          ${kind === "code_map" ? codeMapSummaryHtml(object) : ""}
           <details class="object-body"><summary>View body</summary><pre>${escapeHtml(object.body)}</pre></details>
-          ${object.status !== "archived" ? `<div><button class="text-btn" type="button" data-remove-object="${escapeHtml(object.id)}">Remove</button></div>` : ""}
+          ${object.status !== "archived" && kind !== "code_map" ? `<div><button class="text-btn" type="button" data-remove-object="${escapeHtml(object.id)}">Remove</button></div>` : ""}
         </article>`
         })
         .join("")

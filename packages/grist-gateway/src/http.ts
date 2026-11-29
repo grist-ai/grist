@@ -191,7 +191,8 @@ const TEAM_MEMORY_PUSH_MAX_BYTES = 512 * 1024
 /**
  * Team objects (filesystem spec v1 §§5–6): at most 50 objects per push,
  * with per-kind body caps — documents (skill, agent_definition) at
- * 32 KB, artifacts at 64 KB — so a full batch of max-size artifacts
+ * 32 KB, artifacts at 64 KB, code-map snapshots at 256 KB (S-FS4d) —
+ * so a full batch of max-size artifacts
  * plus JSON overhead bounds the request body. Object names are slugs:
  * how the harness addresses an object on disk and in pickers, so they
  * stay lowercase, path-safe, and short.
@@ -206,6 +207,10 @@ const TEAM_OBJECT_BODY_CAPS: Record<TeamObjectKind, number> = {
   listener: 32 * 1024,
   // Workflow definitions likewise (S-WF1).
   workflow: 32 * 1024,
+  // Code maps are generated snapshots, not authored documents (S-FS4d):
+  // a whole repo graph in one JSON body, so the cap is an order of
+  // magnitude above the definition kinds.
+  code_map: 256 * 1024,
 }
 const TEAM_OBJECTS_PUSH_MAX_BYTES = 4 * 1024 * 1024
 const TEAM_OBJECT_NAME = /^[a-z0-9][a-z0-9._-]{0,63}$/
@@ -215,6 +220,7 @@ const TEAM_OBJECT_KINDS: readonly TeamObjectKind[] = [
   "artifact",
   "listener",
   "workflow",
+  "code_map",
 ]
 /**
  * Webhook intake (next-block spec §6.1): deliveries are capped at 1 MB
@@ -1430,7 +1436,9 @@ export function createGateway(opts: GatewayOptions = {}) {
             ? artifactSchemaError(body, metadata)
             : kind === "workflow"
               ? workflowSchemaError(body)
-              : listenerSchemaError(body)
+              : kind === "code_map"
+                ? codeMapSchemaError(body, metadata)
+                : listenerSchemaError(body)
     if (schemaError) return fail(schemaError, container)
     return { ok: true, input: { id, kind, container, name, body, metadata, supersedes } }
   }
@@ -2727,13 +2735,20 @@ function publicTeamAuditRow(row: TeamMemoryAuditRow, actorUserId: string | null)
 }
 
 function publicTeamObject(row: TeamObjectRow, isHead: boolean) {
+  const metadata = JSON.parse(row.metadata) as Record<string, unknown>
   return {
     id: row.id,
     kind: row.kind,
     container: row.container,
     name: row.name,
     body: row.body,
-    metadata: JSON.parse(row.metadata) as Record<string, unknown>,
+    metadata,
+    // Code maps (S-FS4d): the snapshot's commit rides at the top level
+    // so consumers can judge staleness against their own HEAD without
+    // digging through metadata — a stale map must never pass as current.
+    ...(row.kind === "code_map" && typeof metadata.commit_sha === "string"
+      ? { commit_sha: metadata.commit_sha }
+      : {}),
     author_user_id: row.author_user_id,
     supersedes: row.supersedes,
     status: row.status,
@@ -2863,6 +2878,33 @@ function listenerSchemaError(body: string): string | undefined {
  */
 function workflowSchemaError(body: string): string | undefined {
   return parseWorkflowDefinition(body) ? undefined : "invalid_schema"
+}
+
+/**
+ * Code-map admission (FS4 spec §4, S-FS4d): a code map is derived, not
+ * authored — the body is one generated graph snapshot (JSON), and its
+ * provenance rides in metadata: the `commit_sha` the snapshot was
+ * generated at and the `generator_version` that produced it. Both are
+ * required: a snapshot that cannot name its commit cannot be judged
+ * for staleness, and an unversioned generator's output cannot be
+ * trusted to parse the same way tomorrow. Returns the rejection
+ * reason, or undefined when the snapshot is admissible.
+ */
+function codeMapSchemaError(body: string, metadata: Record<string, unknown>): string | undefined {
+  let parsed: unknown
+  try {
+    parsed = JSON.parse(body)
+  } catch {
+    return "invalid_schema"
+  }
+  if (!parsed || typeof parsed !== "object" || Array.isArray(parsed)) return "invalid_schema"
+  const sha = metadata.commit_sha
+  if (typeof sha !== "string" || !/^[0-9a-f]{7,64}$/i.test(sha)) return "invalid_schema"
+  const generator = metadata.generator_version
+  if (typeof generator !== "string" || generator.length === 0 || generator.length > 64) {
+    return "invalid_schema"
+  }
+  return undefined
 }
 
 /**

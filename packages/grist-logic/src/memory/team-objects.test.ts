@@ -6,11 +6,14 @@ import type { InviteConfig } from "../invite-config.js"
 import {
   buildAgentDefinitionObject,
   buildArtifactObject,
+  buildCodeMapObject,
   buildListenerObject,
   buildSkillObject,
   buildWorkflowObject,
+  codeMapSnapshotStale,
   flushTeamObjectPushes,
   hashTeamObjectContent,
+  publishLocalCodeMap,
   publishTeamObject,
   pullTeamObjects,
   queueTeamObjectPush,
@@ -451,6 +454,174 @@ describe("listeners (next-block spec §6, S-LIS3)", () => {
     const refused = await publishTeamObject(cwd, listener({ id: "lis_2" }), rejecting.deps)
     expect(refused.push.rejected).toBe(1)
     expect((await loadTeamSyncState(cwd)).objects.rejected.lis_2?.reason).toBe("envelope_exceeds_ceiling")
+  })
+})
+
+describe("code maps (FS4 spec §4, S-FS4d)", () => {
+  const SHA_A = "a1b2c3d4e5f6a1b2c3d4e5f6a1b2c3d4e5f6a1b2"
+  const SHA_B = "b2c3d4e5f6a1b2c3d4e5f6a1b2c3d4e5f6a1b2c3d4"
+  const GRAPH = JSON.stringify({
+    directed: true,
+    nodes: [{ id: "src/a.ts" }, { id: "src/b.ts" }],
+    links: [{ source: "src/a.ts", target: "src/b.ts" }],
+  })
+
+  function codeMap(overrides?: Partial<TeamObjectWire>): TeamObjectWire {
+    return {
+      id: "map_1",
+      kind: "code_map",
+      container: "repo-x",
+      name: "code-map",
+      body: GRAPH,
+      metadata: { commit_sha: SHA_A, generator_version: "graphify-1.2.0" },
+      supersedes: null,
+      ...overrides,
+    }
+  }
+
+  test("validateTeamObject mirrors the gateway's code-map admission", () => {
+    expect(validateTeamObject(codeMap())).toBeUndefined()
+    // Provenance is required: no commit, no generator, no admission.
+    expect(validateTeamObject(codeMap({ metadata: { generator_version: "graphify-1.2.0" } }))).toBe(
+      "invalid_schema",
+    )
+    expect(validateTeamObject(codeMap({ metadata: { commit_sha: SHA_A } }))).toBe("invalid_schema")
+    expect(
+      validateTeamObject(
+        codeMap({ metadata: { commit_sha: "not-a-sha", generator_version: "graphify-1.2.0" } }),
+      ),
+    ).toBe("invalid_schema")
+    // The body is a generated JSON snapshot, not prose or a JSON array.
+    expect(validateTeamObject(codeMap({ body: "digraph { a -> b }" }))).toBe("invalid_schema")
+    expect(validateTeamObject(codeMap({ body: "[1,2,3]" }))).toBe("invalid_schema")
+    // Snapshots get the raised 256 KB cap, not the document caps.
+    const big = JSON.stringify({ nodes: [{ id: "x".repeat(100 * 1024) }], links: [] })
+    expect(validateTeamObject(codeMap({ body: big }))).toBeUndefined()
+    const huge = JSON.stringify({ nodes: [{ id: "x".repeat(300 * 1024) }], links: [] })
+    expect(validateTeamObject(codeMap({ body: huge }))).toBe("oversize")
+  })
+
+  test("buildCodeMapObject stamps provenance in metadata under the canonical name", () => {
+    const object = buildCodeMapObject({
+      content: GRAPH,
+      container: "repo-x",
+      commitSha: SHA_A,
+      generatorVersion: "graphify-1.2.0",
+      id: "map_9",
+      nodeCount: 2,
+      edgeCount: 1,
+    })
+    expect(object).toEqual({
+      id: "map_9",
+      kind: "code_map",
+      container: "repo-x",
+      name: "code-map",
+      body: GRAPH,
+      metadata: { commit_sha: SHA_A, generator_version: "graphify-1.2.0", node_count: 2, edge_count: 1 },
+      supersedes: null,
+    })
+    expect(validateTeamObject(object)).toBeUndefined()
+  })
+
+  test("codeMapSnapshotStale flags a different commit, never an unknown one", () => {
+    expect(codeMapSnapshotStale({ commit_sha: SHA_A }, SHA_A)).toBe(false)
+    expect(codeMapSnapshotStale({ commit_sha: SHA_A }, SHA_B)).toBe(true)
+    // Abbreviated and full spellings of one commit are the same commit.
+    expect(codeMapSnapshotStale({ commit_sha: SHA_A.slice(0, 7) }, SHA_A)).toBe(false)
+    expect(codeMapSnapshotStale({ commit_sha: SHA_A }, SHA_A.slice(0, 12))).toBe(false)
+    // No current commit to judge against → not flagged on a guess.
+    expect(codeMapSnapshotStale({ commit_sha: SHA_A }, undefined)).toBe(false)
+    expect(codeMapSnapshotStale({}, SHA_B)).toBe(false)
+  })
+
+  test("publishLocalCodeMap shares the on-disk graph, stamped with HEAD; a repeat is a no-op", async () => {
+    const cwd = tempRepo()
+    await setTeamMemoryEnabled(cwd, true)
+    const gw = stubGateway()
+    const deps = {
+      ...gw.deps,
+      readGraphFile: async () => GRAPH,
+      headSha: async () => SHA_A,
+      generatorVersion: "graphify-1.2.0",
+    }
+    const first = await publishLocalCodeMap(cwd, deps)
+    expect(first?.queue).toBe("queued")
+    expect(first?.push).toMatchObject({ attempted: 1, stored: 1, pending: 0 })
+    const pushed = (gw.calls[0]?.body.objects as TeamObjectWire[])[0]
+    expect(pushed?.kind).toBe("code_map")
+    expect(pushed?.name).toBe("code-map")
+    expect(pushed?.metadata).toMatchObject({
+      commit_sha: SHA_A,
+      generator_version: "graphify-1.2.0",
+      node_count: 2,
+      edge_count: 1,
+    })
+
+    // Same graph, same commit → deterministic id → journal duplicate,
+    // nothing re-sent. This is what makes publish-on-generate safe to
+    // run at every session start.
+    const again = await publishLocalCodeMap(cwd, deps)
+    expect(again?.object.id).toBe(first?.object.id)
+    expect(again?.queue).toBe("duplicate")
+    expect(gw.calls).toHaveLength(1)
+
+    // A new commit with a changed graph is a new version, wired onto
+    // the chain's last head.
+    const changed = JSON.stringify({ nodes: [{ id: "src/c.ts" }], links: [] })
+    const next = await publishLocalCodeMap(cwd, {
+      ...deps,
+      readGraphFile: async () => changed,
+      headSha: async () => SHA_B,
+    })
+    expect(next?.queue).toBe("queued")
+    const secondPush = (gw.calls[1]?.body.objects as TeamObjectWire[])[0]
+    expect(secondPush?.supersedes).toBe(first?.object.id)
+    expect(secondPush?.metadata.commit_sha).toBe(SHA_B)
+  })
+
+  test("publishLocalCodeMap is silent when there is no graph or no HEAD", async () => {
+    const cwd = tempRepo()
+    await setTeamMemoryEnabled(cwd, true)
+    const gw = stubGateway()
+    const noGraph = await publishLocalCodeMap(cwd, {
+      ...gw.deps,
+      readGraphFile: async () => {
+        throw new Error("ENOENT")
+      },
+      headSha: async () => SHA_A,
+    })
+    expect(noGraph).toBeUndefined()
+    const noHead = await publishLocalCodeMap(cwd, {
+      ...gw.deps,
+      readGraphFile: async () => GRAPH,
+      headSha: async () => undefined,
+    })
+    expect(noHead).toBeUndefined()
+    expect(gw.calls).toHaveLength(0)
+  })
+
+  test("a pulled code-map head is never materialized over the repo's own graph", async () => {
+    const cwd = tempRepo()
+    await setTeamMemoryEnabled(cwd, true)
+    const gw = stubGateway({
+      heads: [
+        served({
+          id: "map_1",
+          kind: "code_map",
+          name: "code-map",
+          body: GRAPH,
+          metadata: { commit_sha: SHA_A, generator_version: "graphify-1.2.0" },
+        }),
+      ],
+      nextSeq: 1,
+    })
+    const summary = await pullTeamObjects(cwd, gw.deps)
+    expect(summary.pulled).toBe(0)
+    // Nothing under .grist/team for the map, and the repo's own
+    // graphify-out is untouched — the store is a sharing layer, the
+    // local file stays the runtime source.
+    expect(fs.existsSync(path.join(cwd, ".grist", "team"))).toBe(false)
+    expect(fs.existsSync(path.join(cwd, "graphify-out"))).toBe(false)
   })
 })
 

@@ -63,6 +63,9 @@ const BODY_CAPS: Record<TeamObjectKind, number> = {
   artifact: 64 * 1024,
   listener: 32 * 1024,
   workflow: 32 * 1024,
+  // Code-map snapshots are whole generated graphs (S-FS4d), not
+  // authored documents — the cap matches the gateway's.
+  code_map: 256 * 1024,
 }
 /** Slug rule, mirrored from the gateway's admission (TEAM_OBJECT_NAME). */
 const OBJECT_NAME = /^[a-z0-9][a-z0-9._-]{0,63}$/
@@ -423,7 +426,8 @@ export function validateTeamObject(object: TeamObjectWire): string | undefined {
     object.kind !== "agent_definition" &&
     object.kind !== "artifact" &&
     object.kind !== "listener" &&
-    object.kind !== "workflow"
+    object.kind !== "workflow" &&
+    object.kind !== "code_map"
   ) {
     return "invalid_kind"
   }
@@ -475,6 +479,26 @@ export function validateTeamObject(object: TeamObjectWire): string | undefined {
     // validated by the mirror parser above; envelope-vs-ceiling and
     // enabling policy are the gateway's checks, not this side's.
     return listenerDefinitionValid(object.body) ? undefined : "invalid_schema"
+  }
+  if (object.kind === "code_map") {
+    // Derived-data admission (FS4 spec §4), mirroring the gateway's
+    // codeMapSchemaError exactly: the body is one generated graph
+    // snapshot (a JSON object), and metadata must name the commit it
+    // was generated at and the generator version that produced it.
+    let parsed: unknown
+    try {
+      parsed = JSON.parse(object.body)
+    } catch {
+      return "invalid_schema"
+    }
+    if (!parsed || typeof parsed !== "object" || Array.isArray(parsed)) return "invalid_schema"
+    const sha = object.metadata.commit_sha
+    if (typeof sha !== "string" || !/^[0-9a-f]{7,64}$/i.test(sha)) return "invalid_schema"
+    const generator = object.metadata.generator_version
+    if (typeof generator !== "string" || generator.length === 0 || generator.length > 64) {
+      return "invalid_schema"
+    }
+    return undefined
   }
   const tools = object.metadata.tools
   if (tools !== undefined) {
@@ -631,6 +655,66 @@ export function buildArtifactObject(input: {
     metadata,
     supersedes: input.supersedes ?? null,
   }
+}
+
+/** The one canonical chain name for a container's code-map snapshot. */
+export const CODE_MAP_OBJECT_NAME = "code-map"
+
+/**
+ * Build a code-map object from a generated graph snapshot (FS4 spec
+ * §4, S-FS4d): the body is the graph document verbatim — derived data,
+ * never authored — and provenance rides in metadata: the commit the
+ * snapshot was generated at and the generator version that produced
+ * it. Both are admission requirements at the gateway; this builder
+ * only shapes the wire row.
+ */
+export function buildCodeMapObject(input: {
+  content: string
+  container: string
+  commitSha: string
+  generatorVersion: string
+  id: string
+  name?: string
+  supersedes?: string | null
+  nodeCount?: number
+  edgeCount?: number
+}): TeamObjectWire {
+  const metadata: Record<string, unknown> = {
+    commit_sha: input.commitSha,
+    generator_version: input.generatorVersion,
+  }
+  if (typeof input.nodeCount === "number") metadata.node_count = input.nodeCount
+  if (typeof input.edgeCount === "number") metadata.edge_count = input.edgeCount
+  return {
+    id: input.id,
+    kind: "code_map",
+    container: input.container,
+    name: input.name ?? CODE_MAP_OBJECT_NAME,
+    body: input.content,
+    metadata,
+    supersedes: input.supersedes ?? null,
+  }
+}
+
+/**
+ * Whether a code-map snapshot is stale against a known current
+ * commit: the snapshot is stale when it names a different commit than
+ * the current one. An unknown current commit (or an unparseable
+ * snapshot) is NOT stale — absence of evidence is not evidence of
+ * staleness, and a map must never be flagged on a guess. Abbreviated
+ * and full spellings of the same commit compare equal.
+ */
+export function codeMapSnapshotStale(
+  snapshot: { commit_sha?: unknown },
+  currentCommitSha: string | undefined,
+): boolean {
+  const snap = typeof snapshot.commit_sha === "string" ? snapshot.commit_sha.toLowerCase() : ""
+  const current = (currentCommitSha ?? "").trim().toLowerCase()
+  if (!snap || !current) return false
+  if (snap === current) return false
+  if (snap.length >= 7 && current.startsWith(snap)) return false
+  if (current.length >= 7 && snap.startsWith(current)) return false
+  return true
 }
 
 const AGENT_MODES = ["subagent", "primary", "all"] as const
@@ -854,6 +938,113 @@ export async function publishTeamObject(
   return { queue, push }
 }
 
+export type CodeMapPublishDeps = TeamObjectDeps & {
+  /** Graph file to publish; defaults to the code-map provider's effective graph. */
+  graphPath?: string
+  /** Graph reader — separate from the sync deps' readFile, which reads the state file. */
+  readGraphFile?: (path: string) => Promise<string>
+  /** HEAD resolver; defaults to `git rev-parse HEAD` in the repo. */
+  headSha?: (cwd: string) => Promise<string | undefined>
+  /** Generator version stamp; defaults to the graph's own stamp, else "graphify". */
+  generatorVersion?: string
+}
+
+async function defaultHeadSha(cwd: string): Promise<string | undefined> {
+  try {
+    const { execFile } = await import("node:child_process")
+    return await new Promise<string | undefined>((resolve) => {
+      execFile("git", ["rev-parse", "HEAD"], { cwd }, (error, stdout) => {
+        const sha = typeof stdout === "string" ? stdout.trim() : ""
+        resolve(!error && /^[0-9a-f]{7,64}$/i.test(sha) ? sha : undefined)
+      })
+    })
+  } catch {
+    return undefined
+  }
+}
+
+/**
+ * Publish-on-generate for code maps (FS4 spec §4, S-FS4d): when this
+ * repo has a generated graph on disk, share the snapshot with the team
+ * through the ordinary object publish path — same opt-in, same queue,
+ * same admission. The graph is generated OUTSIDE Grist (the Graphify
+ * CLI writes graphify-out/graph.json; the plugin's augment action
+ * writes graph.aug.json), so there is no generation event to hook:
+ * callers invoke this at session/task start and after augment, and
+ * the deterministic object id — a hash of (commit, graph content) —
+ * makes repeat calls idempotent: an unchanged snapshot is a journal
+ * duplicate locally and a replay at the gateway, never a new version.
+ * A changed graph at a new commit supersedes the team's last head
+ * through the queue's ordinary head wiring.
+ *
+ * Returns the publish outcome, or undefined when there is nothing to
+ * publish (no graph on disk, or no git HEAD to stamp it with).
+ */
+export async function publishLocalCodeMap(
+  cwd: string,
+  deps?: CodeMapPublishDeps,
+): Promise<{ object: TeamObjectWire; queue: QueueResult; push: ObjectPushSummary } | undefined> {
+  const readGraphFile =
+    deps?.readGraphFile ??
+    (async (file: string) => {
+      const fsp = await import("node:fs/promises")
+      return fsp.readFile(file, "utf-8")
+    })
+  const candidates = deps?.graphPath
+    ? [deps.graphPath]
+    : process.env.GRIST_GRAPHIFY_PATH
+      ? [process.env.GRIST_GRAPHIFY_PATH]
+      : [path.join(cwd, "graphify-out", "graph.aug.json"), path.join(cwd, "graphify-out", "graph.json")]
+  let content: string | undefined
+  for (const candidate of candidates) {
+    content = await readGraphFile(candidate).catch(() => undefined)
+    if (content !== undefined) break
+  }
+  if (content === undefined) return undefined
+  const commitSha = await (deps?.headSha ?? defaultHeadSha)(cwd)
+  if (!commitSha) return undefined
+
+  let generatorVersion = deps?.generatorVersion
+  let nodeCount: number | undefined
+  let edgeCount: number | undefined
+  try {
+    const doc = JSON.parse(content) as {
+      graph?: Record<string, unknown>
+      nodes?: unknown[]
+      links?: unknown[]
+      edges?: unknown[]
+    }
+    if (!generatorVersion) {
+      const stamped = doc.graph?.generator_version ?? doc.graph?.version
+      generatorVersion = typeof stamped === "string" && stamped ? stamped : "graphify"
+    }
+    if (Array.isArray(doc.nodes)) nodeCount = doc.nodes.length
+    const edges = Array.isArray(doc.links) ? doc.links : doc.edges
+    if (Array.isArray(edges)) edgeCount = edges.length
+  } catch {
+    // An unparseable graph still flows through publishTeamObject,
+    // whose local admission rejects it as invalid_schema — the same
+    // reason the gateway would give.
+    generatorVersion ??= "graphify"
+  }
+
+  const id = `obj_${createHash("sha256")
+    .update(`${commitSha}:${hashTeamObjectContent(content)}`)
+    .digest("hex")
+    .slice(0, 24)}`
+  const object = buildCodeMapObject({
+    content,
+    container: deps?.container ?? containerForDirectory(cwd),
+    commitSha,
+    generatorVersion,
+    id,
+    nodeCount,
+    edgeCount,
+  })
+  const { queue, push } = await publishTeamObject(cwd, object, deps)
+  return { object, queue, push }
+}
+
 export type ObjectPullSummary = {
   pulled: number
   tombstoned: number
@@ -934,6 +1125,11 @@ export async function pullTeamObjects(cwd: string, deps?: TeamObjectDeps): Promi
     let pulled = 0
     for (const wire of body.objects ?? []) {
       if (!wire || typeof wire.id !== "string" || typeof wire.body !== "string") continue
+      // Only loader-consumed kinds materialize. Listeners and workflows
+      // are read from the gateway by their runners, and code maps
+      // (S-FS4d) are consumed through the list API by commit proximity
+      // — the runtime map stays the repo's own graphify-out file, so a
+      // pulled snapshot must never overwrite or shadow it on disk.
       if (wire.kind !== "skill" && wire.kind !== "agent_definition" && wire.kind !== "artifact") continue
       if (wire.status && wire.status !== "active") continue
       const key = teamObjectChainKey(wire.kind, wire.container, wire.name)

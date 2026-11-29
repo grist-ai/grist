@@ -211,6 +211,7 @@ export type TeamObjectKind =
   | "artifact"
   | "listener"
   | "workflow"
+  | "code_map"
 
 export type TeamObjectStatus = "active" | "flagged" | "archived"
 
