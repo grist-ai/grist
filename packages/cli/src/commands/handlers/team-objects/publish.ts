@@ -6,6 +6,7 @@ import { Effect, Option } from "effect"
 import {
   buildAgentDefinitionObject,
   buildCodeMapObject,
+  buildBotObject,
   buildListenerObject,
   buildSkillObject,
   buildWorkflowObject,
@@ -44,12 +45,16 @@ function graphGeneratorVersion(content: string): string {
   }
 }
 
-/** Which JSON definition kind a `.json` file carries, by its trigger shape. */
-function sniffJsonDefinitionKind(content: string): "listener" | "workflow" {
+/** Which JSON definition kind a `.json` file carries, by its shape. */
+function sniffJsonDefinitionKind(content: string): "listener" | "workflow" | "bot" {
   try {
     const parsed: unknown = JSON.parse(content)
     if (!parsed || typeof parsed !== "object" || Array.isArray(parsed)) return "workflow"
-    const trigger = (parsed as Record<string, unknown>).trigger
+    const record = parsed as Record<string, unknown>
+    // A bot definition (bot spec v1 §4) is the one carrying standing
+    // instructions for a named agent — no other kind has the field.
+    if ("standing_instructions" in record || "agent" in record) return "bot"
+    const trigger = record.trigger
     if (!trigger || typeof trigger !== "object" || Array.isArray(trigger)) return "workflow"
     const keys = Object.keys(trigger as Record<string, unknown>)
     return keys.includes("source") || keys.includes("event") ? "listener" : "workflow"
@@ -61,7 +66,8 @@ function sniffJsonDefinitionKind(content: string): "listener" | "workflow" {
 /**
  * `grist team-objects publish <path>` — the v1 authoring path for the
  * team filesystem (filesystem spec v1 §6): read a local skill, agent
- * definition, listener or workflow, validate it the way the gateway
+ * definition, listener, workflow or bot, validate it the way the
+ * gateway
  * will, and push it as a new version of its (container, kind, name)
  * chain. A code map (S-FS4d) rides the same command: the graph file
  * is published under the canonical `code-map` chain, stamped with
@@ -71,7 +77,8 @@ function sniffJsonDefinitionKind(content: string): "listener" | "workflow" {
  * the current head, or continues that line when it already has one —
  * the variant-iteration path; the main line is untouched either way.
  * A gateway rejection (an over-ceiling envelope, an enabling publish
- * from a delegated key, …) surfaces with the gateway's own reason —
+ * from a delegated key, an unresolvable bot reference, …) surfaces
+ * with the gateway's own reason —
  * never folded into a generic failure.
  */
 export default Runtime.handler(Commands.commands["team-objects"].commands.publish, (input) =>
@@ -103,12 +110,14 @@ export default Runtime.handler(Commands.commands["team-objects"].commands.publis
           inferred = "skill"
           fallbackName = path.basename(resolved).replace(/\.md$/, "")
         } else if (resolved.endsWith(".json")) {
-          // Listener and workflow definitions are both JSON documents
-          // (next-block spec §§6, 6.4); the object takes the file's
-          // name. The trigger tells them apart: a listener's carries
-          // `source`/`event`, a workflow's carries `listener` or
-          // `schedule` beside its steps. Unparseable JSON falls to
-          // workflow, whose validation reports the shape failure.
+          // Listener, workflow and bot definitions are all JSON
+          // documents (next-block spec §§6, 6.4; bot spec v1 §4);
+          // the object takes the file's name. The shape tells them
+          // apart: a bot carries `standing_instructions`, a
+          // listener's trigger carries `source`/`event`, a
+          // workflow's carries `listener` or `schedule` beside its
+          // steps. Unparseable JSON falls to workflow, whose
+          // validation reports the shape failure.
           // A Graphify graph file is a code-map snapshot instead
           // (S-FS4d): derived data under one canonical chain name.
           const base = path.basename(resolved)
@@ -172,7 +181,9 @@ export default Runtime.handler(Commands.commands["team-objects"].commands.publis
                   commitSha: commitSha as string,
                   generatorVersion: graphGeneratorVersion(content),
                 })
-              : buildAgentDefinitionObject({ ...shared, content, fallbackName, branch })
+              : kind === "bot"
+                ? buildBotObject({ ...shared, content, fallbackName })
+                : buildAgentDefinitionObject({ ...shared, content, fallbackName, branch })
 
     // Wire the supersedes the queue will use (the line's last known
     // head; for a first branch publish, the main head it forks from)

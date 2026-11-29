@@ -66,6 +66,7 @@ const BODY_CAPS: Record<TeamObjectKind, number> = {
   // Code-map snapshots are whole generated graphs (S-FS4d), not
   // authored documents — the cap matches the gateway's.
   code_map: 256 * 1024,
+  bot: 32 * 1024,
 }
 /** Slug rule, mirrored from the gateway's admission (TEAM_OBJECT_NAME). */
 const OBJECT_NAME = /^[a-z0-9][a-z0-9._-]{0,63}$/
@@ -368,6 +369,49 @@ function listenerDefinitionValid(body: string): boolean {
 }
 
 /**
+ * Mirror of the gateway's bot definition parser (grist-gateway
+ * `bots.ts` parseBotDefinition, bot spec v1 §4): a JSON document
+ * composing an agent definition name, standing instructions, trigger
+ * references (listener/workflow object names), an environment, and
+ * the required spend envelope (D16 — no defaults that spend). Like
+ * the listener parser, the gateway's bot parser reads the fields it
+ * knows and does not allowlist keys, so this mirror does the same.
+ * That the named objects resolve, and the envelope-vs-ceiling and
+ * enabling policy, are the gateway's checks against the store, not
+ * this side's — but a shape failure here is the gateway's
+ * `invalid_schema`, refused locally before anything is queued.
+ */
+function botDefinitionValid(body: string): boolean {
+  let parsed: unknown
+  try {
+    parsed = JSON.parse(body)
+  } catch {
+    return false
+  }
+  const definition = recordValue(parsed)
+  if (!definition) return false
+  if (definition.version !== undefined && definition.version !== 1) return false
+  const objectName = (value: unknown): boolean =>
+    typeof value === "string" && OBJECT_NAME.test(value.trim()) && value.trim().length <= 64
+  if (!objectName(definition.agent)) return false
+  if (!listenerText(definition.standing_instructions, 8192)) return false
+  if (!Array.isArray(definition.triggers) || definition.triggers.length > 50) return false
+  for (const raw of definition.triggers) {
+    const trigger = recordValue(raw)
+    if (!trigger) return false
+    if (trigger.kind !== "listener" && trigger.kind !== "workflow") return false
+    if (!objectName(trigger.name)) return false
+  }
+  const environment = recordValue(definition.environment)
+  if (!environment) return false
+  if (environment.kind !== "worktree" && environment.kind !== "sandbox") return false
+  if (!listenerText(environment.name, 256)) return false
+  if (!listenerEnvelopeValid(definition.envelope)) return false
+  if (definition.enabled !== undefined && typeof definition.enabled !== "boolean") return false
+  return true
+}
+
+/**
  * Mirror of the gateway's workflow definition parser (grist-gateway
  * `workflows.ts`, next-block spec §6.4): a JSON document, a trigger
  * (a listener name, or an automation-shaped schedule), and steps of
@@ -439,7 +483,8 @@ export function validateTeamObject(object: TeamObjectWire): string | undefined {
     object.kind !== "artifact" &&
     object.kind !== "listener" &&
     object.kind !== "workflow" &&
-    object.kind !== "code_map"
+    object.kind !== "code_map" &&
+    object.kind !== "bot"
   ) {
     return "invalid_kind"
   }
@@ -523,6 +568,13 @@ export function validateTeamObject(object: TeamObjectWire): string | undefined {
       return "invalid_schema"
     }
     return undefined
+  }
+  if (object.kind === "bot") {
+    // The definition is the body, verbatim (bot spec v1 §4) —
+    // validated by the mirror parser above; reference resolution,
+    // envelope-vs-ceiling and enabling policy are the gateway's
+    // checks, not this side's.
+    return botDefinitionValid(object.body) ? undefined : "invalid_schema"
   }
   const tools = object.metadata.tools
   if (tools !== undefined) {
@@ -648,6 +700,33 @@ export function buildListenerObject(input: {
   return {
     id: input.id,
     kind: "listener",
+    container: input.container,
+    name: input.fallbackName,
+    body: input.content,
+    metadata: {},
+    supersedes: input.supersedes ?? null,
+  }
+}
+
+/**
+ * Build a bot object from a local bot definition file (bot spec v1
+ * §4, S-BOT1): the body is the JSON document verbatim — like a
+ * listener's definition, there is no frontmatter format to parse —
+ * and the object takes the file's name. Whether the definition is
+ * valid is validateTeamObject's call (and the gateway's again at
+ * push, where the references it names are resolved against the
+ * store); this builder only shapes the wire row.
+ */
+export function buildBotObject(input: {
+  content: string
+  fallbackName: string
+  container: string
+  id: string
+  supersedes?: string | null
+}): TeamObjectWire {
+  return {
+    id: input.id,
+    kind: "bot",
     container: input.container,
     name: input.fallbackName,
     body: input.content,

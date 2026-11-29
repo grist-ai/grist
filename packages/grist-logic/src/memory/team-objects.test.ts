@@ -6,6 +6,7 @@ import type { InviteConfig } from "../invite-config.js"
 import {
   buildAgentDefinitionObject,
   buildArtifactObject,
+  buildBotObject,
   buildCodeMapObject,
   buildListenerObject,
   buildSkillObject,
@@ -456,6 +457,160 @@ describe("listeners (next-block spec §6, S-LIS3)", () => {
     const refused = await publishTeamObject(cwd, listener({ id: "lis_2" }), rejecting.deps)
     expect(refused.push.rejected).toBe(1)
     expect((await loadTeamSyncState(cwd)).objects.rejected.lis_2?.reason).toBe("envelope_exceeds_ceiling")
+  })
+})
+
+describe("bots (bot spec v1 §4, S-BOT1)", () => {
+  const ENVELOPE = { max_runs_per_day: 5, max_spend_per_day_usd: 10, max_spend_per_run_usd: 2 }
+
+  function bot(overrides?: Partial<TeamObjectWire>): TeamObjectWire {
+    return {
+      id: "bot_1",
+      kind: "bot",
+      container: "repo-x",
+      name: "ci-bot",
+      body: JSON.stringify({
+        version: 1,
+        agent: "fixer",
+        standing_instructions: "Keep CI green on main. Fix failures; never retry a failed approach.",
+        triggers: [{ kind: "listener", name: "ci-failure" }],
+        environment: { kind: "sandbox", name: "ci-box" },
+        envelope: ENVELOPE,
+        enabled: false,
+      }),
+      metadata: {},
+      supersedes: null,
+      ...overrides,
+    }
+  }
+
+  test("validateTeamObject mirrors the gateway's bot admission", () => {
+    expect(validateTeamObject(bot())).toBeUndefined()
+    expect(validateTeamObject(bot({ body: "not json" }))).toBe("invalid_schema")
+    // An empty trigger list is a valid, inert bot.
+    expect(
+      validateTeamObject(
+        bot({
+          body: JSON.stringify({
+            version: 1,
+            agent: "fixer",
+            standing_instructions: "Watch the repo.",
+            triggers: [],
+            environment: { kind: "worktree", name: "main" },
+            envelope: ENVELOPE,
+          }),
+        }),
+      ),
+    ).toBeUndefined()
+    // Triggers bind listener and workflow objects only.
+    expect(
+      validateTeamObject(
+        bot({
+          body: JSON.stringify({
+            version: 1,
+            agent: "fixer",
+            standing_instructions: "Watch the repo.",
+            triggers: [{ kind: "schedule", name: "nightly" }],
+            environment: { kind: "sandbox", name: "ci-box" },
+            envelope: ENVELOPE,
+          }),
+        }),
+      ),
+    ).toBe("invalid_schema")
+    // The environment kind is one of the two shipped kinds.
+    expect(
+      validateTeamObject(
+        bot({
+          body: JSON.stringify({
+            version: 1,
+            agent: "fixer",
+            standing_instructions: "Watch the repo.",
+            triggers: [],
+            environment: { kind: "cloud", name: "box" },
+            envelope: ENVELOPE,
+          }),
+        }),
+      ),
+    ).toBe("invalid_schema")
+    // The envelope is required with no defaults that spend (D16): a
+    // per-run cap above the per-day cap can never be admitted.
+    expect(
+      validateTeamObject(
+        bot({
+          body: JSON.stringify({
+            version: 1,
+            agent: "fixer",
+            standing_instructions: "Watch the repo.",
+            triggers: [],
+            environment: { kind: "sandbox", name: "ci-box" },
+            envelope: { max_runs_per_day: 5, max_spend_per_day_usd: 10, max_spend_per_run_usd: 20 },
+          }),
+        }),
+      ),
+    ).toBe("invalid_schema")
+    expect(
+      validateTeamObject(
+        bot({
+          body: JSON.stringify({
+            version: 1,
+            agent: "fixer",
+            standing_instructions: "Watch the repo.",
+            triggers: [],
+            environment: { kind: "sandbox", name: "ci-box" },
+          }),
+        }),
+      ),
+    ).toBe("invalid_schema")
+    expect(validateTeamObject(bot({ body: "x".repeat(32 * 1024 + 1) }))).toBe("oversize")
+  })
+
+  test("buildBotObject carries the definition verbatim under the file's name", () => {
+    const content = JSON.stringify({
+      version: 1,
+      agent: "fixer",
+      standing_instructions: "Keep CI green on main.",
+      triggers: [{ kind: "workflow", name: "nightly-deps" }],
+      environment: { kind: "sandbox", name: "ci-box" },
+      envelope: ENVELOPE,
+    })
+    const object = buildBotObject({
+      content,
+      fallbackName: "ci-bot",
+      container: "repo-x",
+      id: "bot_9",
+    })
+    expect(object).toEqual({
+      id: "bot_9",
+      kind: "bot",
+      container: "repo-x",
+      name: "ci-bot",
+      body: content,
+      metadata: {},
+      supersedes: null,
+    })
+    expect(validateTeamObject(object)).toBeUndefined()
+  })
+
+  test("publish stores a bot; a gateway reference rejection keeps its exact reason", async () => {
+    const cwd = tempRepo()
+    await setTeamMemoryEnabled(cwd, true)
+    const gw = stubGateway()
+    const published = await publishTeamObject(cwd, bot(), gw.deps)
+    expect(published.queue).toBe("queued")
+    expect(published.push).toMatchObject({ attempted: 1, stored: 1, pending: 0 })
+    const pushed = (gw.calls[0]?.body.objects as TeamObjectWire[])[0]
+    expect(pushed?.kind).toBe("bot")
+
+    // The gateway's admission reasons (an agent name that resolves on
+    // this machine's filesystem view may not resolve for the team)
+    // are recorded verbatim — the CLI prints exactly this string.
+    const rejecting = stubGateway({
+      onPush: (objects) =>
+        objects.map((object) => ({ id: object.id, result: "rejected", reason: "agent_not_found" })),
+    })
+    const refused = await publishTeamObject(cwd, bot({ id: "bot_2" }), rejecting.deps)
+    expect(refused.push.rejected).toBe(1)
+    expect((await loadTeamSyncState(cwd)).objects.rejected.bot_2?.reason).toBe("agent_not_found")
   })
 })
 

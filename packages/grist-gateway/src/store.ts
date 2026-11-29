@@ -204,7 +204,10 @@ export type TeamObjectDreamingRun = TeamObjectPolicyCounts & { at: number }
 /** Object kinds in the team filesystem v1 (filesystem spec v1 §3),
  * plus `listener` (next-block spec §6.4 — a definition kind like the
  * others: versioned, admitted, audited; the gateway's webhook intake
- * evaluates the chain heads). Memory never lands in `team_objects`. */
+ * evaluates the chain heads) and `bot` (bot spec v1, S-BOT1 — the
+ * composition kind: a definition binding an agent definition, trigger
+ * objects, an environment, and an envelope). Memory never lands in
+ * `team_objects`. */
 export type TeamObjectKind =
   | "skill"
   | "agent_definition"
@@ -212,6 +215,7 @@ export type TeamObjectKind =
   | "listener"
   | "workflow"
   | "code_map"
+  | "bot"
 
 export type TeamObjectStatus = "active" | "flagged" | "archived"
 

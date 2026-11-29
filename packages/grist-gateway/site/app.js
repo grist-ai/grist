@@ -1154,7 +1154,7 @@ async function loadTeam() {
  * every kind, fed by whichever list responses have landed — memory's
  * counts ride its list call, object kinds ride the objects list call.
  */
-const fsCounts = { memory: 0, skill: 0, agent_definition: 0, artifact: 0, workflow: 0, listener: 0, code_map: 0 }
+const fsCounts = { memory: 0, skill: 0, agent_definition: 0, artifact: 0, workflow: 0, listener: 0, code_map: 0, bot: 0 }
 
 function renderFsSummary() {
   const plural = (n, one, many) => `${n} ${n === 1 ? one : many}`
@@ -1165,7 +1165,8 @@ function renderFsSummary() {
     `${plural(fsCounts.artifact, "artifact", "artifacts")} · ` +
     `${plural(fsCounts.workflow, "workflow", "workflows")} · ` +
     `${plural(fsCounts.listener, "listener", "listeners")} · ` +
-    `${plural(fsCounts.code_map, "code map", "code maps")}.`
+    `${plural(fsCounts.code_map, "code map", "code maps")} · ` +
+    `${plural(fsCounts.bot, "bot", "bots")}.`
 }
 
 let teamMemoryLoad = 0
@@ -1262,6 +1263,7 @@ const FS_OBJECT_LABELS = {
   workflow: "workflow",
   listener: "listener",
   code_map: "code map",
+  bot: "bot",
 }
 const FS_OBJECT_TITLES = {
   skill: "Team skills",
@@ -1270,6 +1272,7 @@ const FS_OBJECT_TITLES = {
   workflow: "Team workflows",
   listener: "Team listeners",
   code_map: "Team code maps",
+  bot: "Team bots",
 }
 const FS_OBJECT_EMPTY = {
   skill: "No skills match. Team skills appear here as members publish them.",
@@ -1279,6 +1282,7 @@ const FS_OBJECT_EMPTY = {
   workflow: "No workflows match. Workflows appear here as members publish them.",
   listener: "No listeners match. Listeners appear here as members publish them.",
   code_map: "No code maps match. Code maps appear here as members' harnesses share generated snapshots.",
+  bot: "No bots match. Bots appear here as members publish them.",
 }
 
 /**
@@ -1351,6 +1355,53 @@ function codeMapSummaryHtml(object) {
     ? `<span class="pill">current snapshot</span>`
     : `<span class="pill pill-dim">stale · superseded</span>`
   return `<p class="memory-content">${fresh} ${bits.join(" · ")}</p>`
+}
+
+/**
+ * A bot row's summary (bot spec v1 §4, S-BOT1): the definition is a
+ * JSON composition, so the row leads with what the bot is made of —
+ * its agent, the triggers it binds, its environment, and what it may
+ * spend — parsed from the body the gateway admitted. A body that
+ * does not parse just shows the raw body view below, like every
+ * other kind.
+ */
+function botSummaryHtml(object) {
+  let definition
+  try {
+    definition = JSON.parse(object.body)
+  } catch {
+    return ""
+  }
+  if (!definition || typeof definition !== "object" || Array.isArray(definition)) return ""
+  const bits = []
+  if (definition.agent) bits.push(`agent <code>${escapeHtml(String(definition.agent))}</code>`)
+  const triggers = Array.isArray(definition.triggers) ? definition.triggers : []
+  for (const trigger of triggers) {
+    if (trigger && typeof trigger === "object" && trigger.name) {
+      bits.push(
+        `${escapeHtml(String(trigger.kind ?? "trigger"))} <code>${escapeHtml(String(trigger.name))}</code>`,
+      )
+    }
+  }
+  if (triggers.length === 0) bits.push("no triggers")
+  const environment = definition.environment ?? {}
+  if (environment.kind) {
+    bits.push(
+      `env ${escapeHtml(String(environment.kind))}${environment.name ? ` <code>${escapeHtml(String(environment.name))}</code>` : ""}`,
+    )
+  }
+  const envelope = definition.envelope ?? {}
+  const caps = []
+  if (typeof envelope.max_runs_per_day === "number") caps.push(`${envelope.max_runs_per_day} runs/day`)
+  if (typeof envelope.max_spend_per_day_usd === "number") {
+    caps.push(`$${envelope.max_spend_per_day_usd}/day`)
+  }
+  if (typeof envelope.max_spend_per_run_usd === "number") {
+    caps.push(`$${envelope.max_spend_per_run_usd}/run`)
+  }
+  if (caps.length) bits.push(`envelope ${caps.join(" · ")}`)
+  const enabled = definition.enabled === true
+  return `<p class="memory-content"><span class="pill${enabled ? "" : " pill-dim"}">${enabled ? "enabled" : "disabled"}</span> ${bits.join(" · ")}</p>`
 }
 
 function setTeamFsKind(kind) {
@@ -1450,6 +1501,7 @@ async function loadTeamObjects() {
           </div>
           ${kind === "listener" ? listenerSummaryHtml(object) : ""}
           ${kind === "code_map" ? codeMapSummaryHtml(object) : ""}
+          ${kind === "bot" ? botSummaryHtml(object) : ""}
           <details class="object-body"><summary>View body</summary><pre>${escapeHtml(object.body)}</pre></details>
           ${object.status !== "archived" && kind !== "code_map" ? `<div><button class="text-btn" type="button" data-remove-object="${escapeHtml(object.id)}">Remove</button></div>` : ""}
         </article>`
