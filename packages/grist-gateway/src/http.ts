@@ -204,6 +204,21 @@ const TEAM_OBJECT_BODY_CAPS: Record<TeamObjectKind, number> = {
 }
 const TEAM_OBJECTS_PUSH_MAX_BYTES = 4 * 1024 * 1024
 const TEAM_OBJECT_NAME = /^[a-z0-9][a-z0-9._-]{0,63}$/
+/** Branch labels (S-FS4e) are slugs with the name rule's shape: they
+ * address a line of a chain in pickers, pins, and the dashboard. */
+const TEAM_OBJECT_BRANCH = /^[a-z0-9][a-z0-9._-]{0,63}$/
+/** Kinds that may carry a branch label (S-FS4e). Listener and
+ * workflow are definition kinds whose CURRENT head governs — intake
+ * fires every matching listener head and the claim path reads one
+ * governing head — so a second head would make behavior ambiguous;
+ * they stay single-line. The set is an allowlist: kinds added later
+ * (code_map's derived snapshots are a single line by nature) are
+ * single-line unless deliberately admitted here. */
+const TEAM_OBJECT_BRANCHABLE_KINDS: readonly TeamObjectKind[] = [
+  "skill",
+  "agent_definition",
+  "artifact",
+]
 const TEAM_OBJECT_KINDS: readonly TeamObjectKind[] = [
   "skill",
   "agent_definition",
@@ -1409,6 +1424,18 @@ export function createGateway(opts: GatewayOptions = {}) {
       (typeof supersedes !== "string" || supersedes.length === 0 || supersedes.length > 128)
     ) {
       return fail("invalid_entry", container)
+    }
+    if (metadata.branch !== undefined) {
+      // Branch labels (S-FS4e): only the authored, non-governing kinds
+      // may branch; the label is a slug; and a label forks FROM a head,
+      // so a labeled root (supersedes null) names nothing to fork.
+      if (!TEAM_OBJECT_BRANCHABLE_KINDS.includes(kind)) {
+        return fail("branch_not_supported", container)
+      }
+      if (typeof metadata.branch !== "string" || !TEAM_OBJECT_BRANCH.test(metadata.branch)) {
+        return fail("invalid_branch", container)
+      }
+      if (supersedes === null) return fail("invalid_branch", container)
     }
     const schemaError =
       kind === "skill"
