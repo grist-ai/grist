@@ -296,6 +296,27 @@ const Root = Spec.make(typeof OPENCODE_CLI_NAME === "string" ? OPENCODE_CLI_NAME
             ),
           },
         }),
+        Spec.make("export", {
+          description: "Export the team's agent filesystem (memory, objects, history, audit trail) as a deterministic, git-friendly tree",
+          params: {
+            kind: Flag.Literals("kind", ["memory", "skill", "agent_definition", "artifact", "listener", "workflow"]).pipe(
+              Flag.withDescription("Export only this kind (default: everything)"),
+              Flag.optional,
+            ),
+            out: Flag.String("out").pipe(
+              Flag.withDescription("Output directory (default: ./grist-export)"),
+              Flag.optional,
+            ),
+            force: Flag.Boolean("force").pipe(
+              Flag.withDescription("Write into a non-empty directory that is not a previous export"),
+              Flag.withDefault(false),
+            ),
+            format: Flag.Literals("format", ["default", "json"]).pipe(
+              Flag.withDescription("Output format"),
+              Flag.withDefault("default"),
+            ),
+          },
+        }),
       ],
     }),
     Spec.make("listener", {

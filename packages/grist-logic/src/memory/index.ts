@@ -144,4 +144,20 @@ export {
   type TeamObjectStatus,
 } from "./team-objects.js"
 export { renderMemoryRepo, parseMemoryRepo, type MemoryRepoFile, type ImportedMemory } from "./interchange.js"
+export {
+  TEAM_EXPORT_FORMAT,
+  TEAM_EXPORT_VERSION,
+  fetchTeamExport,
+  renderTeamExport,
+  stableStringify,
+  type TeamExportAuditRow,
+  type TeamExportClientDeps,
+  type TeamExportCounts,
+  type TeamExportFile,
+  type TeamExportInput,
+  type TeamExportKindFilter,
+  type TeamExportMemoryEntry,
+  type TeamExportObject,
+  type TeamExportTruncation,
+} from "./team-export.js"
 export { planDream, applyDream, type DreamPlan } from "./dreaming.js"
