@@ -168,6 +168,8 @@ describe("objects journal (filesystem spec v1 §6)", () => {
       pushed: {},
       rejected: {},
       pushedHeads: {},
+      pushedBranchHeads: {},
+      branchPins: {},
       manifest: {},
     })
   })
@@ -1035,5 +1037,168 @@ describe("artifacts (filesystem spec v1 §5, S-FS3)", () => {
     expect(
       renderTeamObjectFile({ kind: "artifact", name: "fix-diff", body: "raw text", metadata: {} }),
     ).toBe("raw text")
+  })
+})
+
+describe("branching (S-FS4e)", () => {
+  const ALT_BODY = "---\nname: deploy-check\ndescription: Pre-deploy verification\n---\nalt: skip the queue check."
+  const branchHead = (overrides?: Record<string, unknown>): ServedObject =>
+    served({
+      id: "obj_b1",
+      body: ALT_BODY,
+      metadata: { branch: "alt" },
+      supersedes: "obj_1",
+      seq: 2,
+      ...overrides,
+    })
+
+  test("validateTeamObject mirrors the gateway's branch reasons", () => {
+    // A labeled skill naming its fork point is valid.
+    expect(
+      validateTeamObject(skill({ metadata: { branch: "alt" }, supersedes: "obj_1" })),
+    ).toBeUndefined()
+    // Governing kinds stay single-line.
+    expect(
+      validateTeamObject({
+        id: "lis_1",
+        kind: "listener",
+        container: "repo-x",
+        name: "ci-failures",
+        body: "{}",
+        metadata: { branch: "alt" },
+        supersedes: "obj_1",
+      }),
+    ).toBe("branch_not_supported")
+    // The label is a slug.
+    expect(validateTeamObject(skill({ metadata: { branch: "Not A Slug!" }, supersedes: "obj_1" }))).toBe(
+      "invalid_branch",
+    )
+    // A label forks from a head: no supersedes, no branch.
+    expect(validateTeamObject(skill({ metadata: { branch: "alt" } }))).toBe("invalid_branch")
+    // Builders carry the label into metadata.
+    expect(
+      buildSkillObject({
+        content: skill().body,
+        fallbackName: "deploy-check",
+        container: "repo-x",
+        id: "obj_b1",
+        branch: "alt",
+      }).metadata.branch,
+    ).toBe("alt")
+    expect(
+      buildAgentDefinitionObject({
+        content: agentDef().body,
+        fallbackName: "reviewer",
+        container: "repo-x",
+        id: "def_2",
+        branch: "strict",
+      }).metadata.branch,
+    ).toBe("strict")
+  })
+
+  test("publish wires forks and continuations per line; branch pushes never move the main wiring", async () => {
+    const cwd = tempRepo()
+    await setTeamMemoryEnabled(cwd, true)
+    const gw = stubGateway()
+
+    // Main root, then a branch publish with no explicit supersedes:
+    // wiring supplies the fork point (the main head).
+    await publishTeamObject(cwd, skill(), gw.deps)
+    const fork = await publishTeamObject(
+      cwd,
+      skill({ id: "obj_b1", body: ALT_BODY, metadata: { branch: "alt" } }),
+      gw.deps,
+    )
+    expect(fork.push.stored).toBe(1)
+    const state = await loadTeamSyncState(cwd)
+    const key = teamObjectChainKey("skill", "repo-x", "deploy-check")
+    expect(state.objects.pushedHeads[key]).toBe("obj_1")
+    expect(state.objects.pushedBranchHeads[key]).toEqual({ alt: "obj_b1" })
+
+    // The wire rows show the wiring: fork superseded main; the next
+    // branch version supersedes the branch head; the next main
+    // version still supersedes the main head.
+    const pushed = gw.calls
+      .filter((call) => call.path.endsWith("/v1/team-objects/push"))
+      .flatMap((call) => call.body.objects as TeamObjectWire[])
+    expect(pushed.find((o) => o.id === "obj_b1")?.supersedes).toBe("obj_1")
+
+    await publishTeamObject(cwd, skill({ id: "obj_b2", body: ALT_BODY, metadata: { branch: "alt" } }), gw.deps)
+    await publishTeamObject(
+      cwd,
+      skill({
+        id: "obj_2",
+        body: "---\nname: deploy-check\ndescription: Pre-deploy verification\n---\nv2: also check the queue depth.",
+      }),
+      gw.deps,
+    )
+    const pushed2 = gw.calls
+      .filter((call) => call.path.endsWith("/v1/team-objects/push"))
+      .flatMap((call) => call.body.objects as TeamObjectWire[])
+    expect(pushed2.find((o) => o.id === "obj_b2")?.supersedes).toBe("obj_b1")
+    expect(pushed2.find((o) => o.id === "obj_2")?.supersedes).toBe("obj_1")
+    const after = await loadTeamSyncState(cwd)
+    expect(after.objects.pushedHeads[key]).toBe("obj_2")
+    expect(after.objects.pushedBranchHeads[key]).toEqual({ alt: "obj_b2" })
+  })
+
+  test("unpinned, a pull carrying both heads materializes main only", async () => {
+    const cwd = tempRepo()
+    await setTeamMemoryEnabled(cwd, true)
+    const gw = stubGateway({ heads: [served(), branchHead()], nextSeq: 2 })
+    const pull = await pullTeamObjects(cwd, gw.deps)
+    expect(pull.pulled).toBe(1)
+    const file = path.join(cwd, ".grist", "team", "skill", "deploy-check", "SKILL.md")
+    expect(fs.readFileSync(file, "utf-8")).toContain("Run the smoke suite.")
+    const state = await loadTeamSyncState(cwd)
+    const entry = state.objects.manifest[teamObjectChainKey("skill", "repo-x", "deploy-check")]
+    expect(entry?.id).toBe("obj_1")
+    expect(entry?.branch).toBeUndefined()
+  })
+
+  test("a branch head arriving alone never displaces the materialized main head", async () => {
+    const cwd = tempRepo()
+    await setTeamMemoryEnabled(cwd, true)
+    const v1 = stubGateway({ heads: [served()], nextSeq: 1 })
+    await pullTeamObjects(cwd, v1.deps)
+    const v2 = stubGateway({ heads: [branchHead()], nextSeq: 2 })
+    const pull = await pullTeamObjects(cwd, v2.deps)
+    expect(pull.pulled).toBe(0)
+    const file = path.join(cwd, ".grist", "team", "skill", "deploy-check", "SKILL.md")
+    expect(fs.readFileSync(file, "utf-8")).toContain("Run the smoke suite.")
+  })
+
+  test("pinned, the branch head materializes; a later main head does not displace it", async () => {
+    const cwd = tempRepo()
+    await setTeamMemoryEnabled(cwd, true)
+    const state = await loadTeamSyncState(cwd)
+    state.objects.branchPins = { skill: "alt" }
+    await saveTeamSyncState(cwd, state)
+
+    const gw = stubGateway({ heads: [served(), branchHead()], nextSeq: 2 })
+    const pull = await pullTeamObjects(cwd, gw.deps)
+    expect(pull.pulled).toBe(1)
+    const file = path.join(cwd, ".grist", "team", "skill", "deploy-check", "SKILL.md")
+    expect(fs.readFileSync(file, "utf-8")).toContain("alt: skip the queue check.")
+    const after = await loadTeamSyncState(cwd)
+    const entry = after.objects.manifest[teamObjectChainKey("skill", "repo-x", "deploy-check")]
+    expect(entry?.id).toBe("obj_b1")
+    expect(entry?.branch).toBe("alt")
+
+    // Main advances; the pinned repo's disk stays on the branch.
+    const v2 = stubGateway({
+      heads: [
+        served({
+          id: "obj_2",
+          body: "---\nname: deploy-check\ndescription: Pre-deploy verification\n---\nv2: also check the queue depth.",
+          supersedes: "obj_1",
+          seq: 3,
+        }),
+      ],
+      nextSeq: 3,
+    })
+    const pull2 = await pullTeamObjects(cwd, v2.deps)
+    expect(pull2.pulled).toBe(0)
+    expect(fs.readFileSync(file, "utf-8")).toContain("alt: skip the queue check.")
   })
 })

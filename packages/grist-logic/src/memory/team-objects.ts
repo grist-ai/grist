@@ -69,6 +69,18 @@ const BODY_CAPS: Record<TeamObjectKind, number> = {
 }
 /** Slug rule, mirrored from the gateway's admission (TEAM_OBJECT_NAME). */
 const OBJECT_NAME = /^[a-z0-9][a-z0-9._-]{0,63}$/
+/** Branch label rule, mirrored from the gateway's admission (TEAM_OBJECT_BRANCH). */
+const BRANCH_LABEL = /^[a-z0-9][a-z0-9._-]{0,63}$/
+/** Kinds that may carry a branch label, mirrored from the gateway's
+ * admission allowlist (S-FS4e): listener and workflow heads govern
+ * behavior, so those chains stay single-line. */
+const BRANCHABLE_KINDS: readonly TeamObjectKind[] = ["skill", "agent_definition", "artifact"]
+
+/** The branch label an object's metadata carries, if any (S-FS4e). */
+export function teamObjectBranchLabel(metadata: Record<string, unknown>): string | null {
+  const branch = metadata?.branch
+  return typeof branch === "string" && branch.length > 0 ? branch : null
+}
 
 export type TeamObjectDeps = TeamSyncDeps & {
   removeFile?: (path: string) => Promise<void>
@@ -443,6 +455,18 @@ export function validateTeamObject(object: TeamObjectWire): string | undefined {
   if (findSecretKind(object.body) || findSecretKind(JSON.stringify(object.metadata))) {
     return "secret_detected"
   }
+  if (object.metadata.branch !== undefined) {
+    // Branch labels (S-FS4e), mirroring the gateway's admission: only
+    // the authored, non-governing kinds branch; the label is a slug;
+    // and a label forks from a head, so the object must name the head
+    // it supersedes (the publish path wires that from the last known
+    // head of the line before validating).
+    if (!BRANCHABLE_KINDS.includes(object.kind)) return "branch_not_supported"
+    if (typeof object.metadata.branch !== "string" || !BRANCH_LABEL.test(object.metadata.branch)) {
+      return "invalid_branch"
+    }
+    if (!object.supersedes) return "invalid_branch"
+  }
   if (object.kind === "artifact") {
     // Provenance shape only (filesystem spec v1 §5): that the named
     // memory entry / session exists for the team is the gateway's
@@ -527,10 +551,13 @@ export function buildSkillObject(input: {
   id: string
   supersedes?: string | null
   description?: string
+  /** Branch label for this version's line (S-FS4e); rides in metadata. */
+  branch?: string
 }): TeamObjectWire {
   const frontmatter = parseObjectFrontmatter(input.content)
   const metadata: Record<string, unknown> = {}
   if (input.description && !frontmatter.fields.description) metadata.description = input.description
+  if (input.branch) metadata.branch = input.branch
   return {
     id: input.id,
     kind: "skill",
@@ -554,10 +581,13 @@ export function buildAgentDefinitionObject(input: {
   container: string
   id: string
   supersedes?: string | null
+  /** Branch label for this version's line (S-FS4e); rides in metadata. */
+  branch?: string
 }): TeamObjectWire {
   const frontmatter = parseDefinitionFrontmatter(input.content)
   const metadata: Record<string, unknown> = {}
   if (frontmatter.fields.description) metadata.description = frontmatter.fields.description
+  if (input.branch) metadata.branch = input.branch
   const tools = parseStringList(frontmatter.fields.tools, frontmatter.lists.tools ?? [])
   if (tools !== undefined) metadata.tools = tools
   const ceiling = frontmatter.fields.rung_ceiling ?? frontmatter.fields["rung-ceiling"]
@@ -642,10 +672,13 @@ export function buildArtifactObject(input: {
   supersedes?: string | null
   memoryEntryId?: string
   sessionId?: string
+  /** Branch label for this version's line (S-FS4e); rides in metadata. */
+  branch?: string
 }): TeamObjectWire {
   const metadata: Record<string, unknown> = {}
   if (input.memoryEntryId) metadata.memory_entry_id = input.memoryEntryId
   if (input.sessionId) metadata.session_id = input.sessionId
+  if (input.branch) metadata.branch = input.branch
   return {
     id: input.id,
     kind: "artifact",
@@ -784,13 +817,44 @@ export function renderTeamObjectFile(object: {
 }
 
 /**
+ * Wire a push's supersedes to the last known head of the object's
+ * line: this repo's own last push on that line, else the head the
+ * mirror last materialized for it. An explicit supersedes always
+ * wins. Branch lines (S-FS4e) wire within their line; a labeled
+ * object with no known line head wires to the main line's last known
+ * head — its fork point — and with nothing known at all it stays
+ * null, which validation refuses (a label forks from a head).
+ */
+export function wireTeamObjectSupersedes(
+  journal: TeamObjectJournal,
+  object: TeamObjectWire,
+): TeamObjectWire {
+  if (object.supersedes) return object
+  const key = teamObjectChainKey(object.kind, object.container, object.name)
+  const branch = teamObjectBranchLabel(object.metadata)
+  if (!branch) {
+    return { ...object, supersedes: journal.pushedHeads[key] ?? journal.manifest[key]?.id ?? null }
+  }
+  const manifest = journal.manifest[key]
+  const supersedes =
+    journal.pushedBranchHeads[key]?.[branch] ??
+    (manifest?.branch === branch ? manifest.id : undefined) ??
+    (manifest && !manifest.branch ? manifest.id : undefined) ??
+    journal.pushedHeads[key] ??
+    null
+  return { ...object, supersedes }
+}
+
+/**
  * Queue a locally authored object for push. Called by the publish
  * command (the v1 authoring path — the spec prescribes no session-end
  * auto-push for documents). Local admission runs here: an invalid or
  * credential-shaped object is recorded as a terminal rejection and
  * never leaves the machine. When `supersedes` is not set explicitly,
  * it is wired to the chain's last known head — this repo's own last
- * push, else the head the mirror last pulled.
+ * push, else the head the mirror last pulled. Wiring runs before
+ * validation so a branch label is judged against the head it will
+ * actually supersede (its fork point or its line's head).
  */
 export async function queueTeamObjectPush(
   cwd: string,
@@ -802,17 +866,13 @@ export async function queueTeamObjectPush(
   const journal = state.objects
   if (journal.pushed[object.id] || journal.rejected[object.id]) return "duplicate"
   if (journal.pending.some((entry) => entry.id === object.id)) return "duplicate"
-  const reason = validateTeamObject(object)
+  const wired = wireTeamObjectSupersedes(journal, object)
+  const reason = validateTeamObject(wired)
   if (reason) {
     journal.rejected[object.id] = { reason, at: (deps?.now ?? Date.now)() }
     await saveTeamSyncState(cwd, state, deps)
     gristWarn(`[grist:team-objects] object ${object.id} held locally: ${reason}`)
     return "rejected"
-  }
-  const key = teamObjectChainKey(object.kind, object.container, object.name)
-  const wired: TeamObjectWire = {
-    ...object,
-    supersedes: object.supersedes ?? journal.pushedHeads[key] ?? journal.manifest[key]?.id ?? null,
   }
   journal.pending.push(wired)
   await saveTeamSyncState(cwd, state, deps)
@@ -842,6 +902,7 @@ async function applyObjectsRevoked(cwd: string, state: TeamSyncState, deps?: Tea
   state.objects.cursor = 0
   state.objects.manifest = {}
   state.objects.pushedHeads = {}
+  state.objects.pushedBranchHeads = {}
   state.revoked = true
   await saveTeamSyncState(cwd, state, deps)
 }
@@ -901,7 +962,16 @@ export async function flushTeamObjectPushes(cwd: string, deps?: TeamObjectDeps):
       summary.attempted++
       if (row.result === "stored") {
         journal.pushed[object.id] = { at: (deps?.now ?? Date.now)() }
-        journal.pushedHeads[teamObjectChainKey(object.kind, object.container, object.name)] = object.id
+        const key = teamObjectChainKey(object.kind, object.container, object.name)
+        const branch = teamObjectBranchLabel(object.metadata)
+        if (branch) {
+          // Branch lines wire separately (S-FS4e): a branch push must
+          // not move the main line's wiring, or the next main edit
+          // would supersede the branch head and fork silently.
+          journal.pushedBranchHeads[key] = { ...journal.pushedBranchHeads[key], [branch]: object.id }
+        } else {
+          journal.pushedHeads[key] = object.id
+        }
         summary.stored++
       } else {
         journal.rejected[object.id] = { reason: row.reason ?? "rejected", at: (deps?.now ?? Date.now)() }
@@ -1069,6 +1139,8 @@ type PulledObjectWire = TeamObjectWire & {
  * only after every file is written and the journal is saved: a failed
  * materialization leaves the cursor untouched, so the same heads are
  * re-delivered next session and the writes converge idempotently.
+ * Pull carries every line's head, labeled in metadata (S-FS4e); which
+ * line lands on disk is the pin decision documented inline below.
  */
 export async function pullTeamObjects(cwd: string, deps?: TeamObjectDeps): Promise<ObjectPullSummary> {
   const state = await loadTeamSyncState(cwd, deps)
@@ -1123,16 +1195,37 @@ export async function pullTeamObjects(cwd: string, deps?: TeamObjectDeps): Promi
 
   try {
     let pulled = 0
-    for (const wire of body.objects ?? []) {
-      if (!wire || typeof wire.id !== "string" || typeof wire.body !== "string") continue
-      // Only loader-consumed kinds materialize. Listeners and workflows
-      // are read from the gateway by their runners, and code maps
-      // (S-FS4d) are consumed through the list API by commit proximity
-      // — the runtime map stays the repo's own graphify-out file, so a
-      // pulled snapshot must never overwrite or shadow it on disk.
-      if (wire.kind !== "skill" && wire.kind !== "agent_definition" && wire.kind !== "artifact") continue
-      if (wire.status && wire.status !== "active") continue
+    // Line selection (S-FS4e): a pull can carry several heads of one
+    // chain — the main line's and each live branch's. Only ONE line
+    // may land on disk per chain: the line this repo pins for the
+    // kind (journal.branchPins), or the main line when unpinned.
+    // Other lines' heads are not written and not manifested — bodies
+    // are never journaled, so a skipped head materializes only when a
+    // later version on the selected line arrives. Branches never
+    // surprise a run: an unpinned repo's disk changes only on the
+    // main line, exactly as before branching existed.
+    // Code maps (S-FS4d) never materialize either: they are consumed
+    // through the list API by commit proximity, and a pulled snapshot
+    // must never overwrite or shadow the repo's own graphify-out file.
+    const wires = (body.objects ?? []).filter(
+      (wire): wire is PulledObjectWire =>
+        !!wire &&
+        typeof wire.id === "string" &&
+        typeof wire.body === "string" &&
+        (wire.kind === "skill" || wire.kind === "agent_definition" || wire.kind === "artifact") &&
+        (!wire.status || wire.status === "active"),
+    )
+    const byChain = new Map<string, PulledObjectWire[]>()
+    for (const wire of wires) {
       const key = teamObjectChainKey(wire.kind, wire.container, wire.name)
+      const group = byChain.get(key)
+      if (group) group.push(wire)
+      else byChain.set(key, [wire])
+    }
+    for (const [key, group] of byChain) {
+      const desired = journal.branchPins[group[0]!.kind] ?? null
+      const wire = group.find((candidate) => teamObjectBranchLabel(candidate.metadata) === desired)
+      if (!wire) continue
       const file = teamObjectPath(cwd, ownContainer, wire)
       const content = renderTeamObjectFile(wire)
       const hash = hashTeamObjectContent(content)
@@ -1141,6 +1234,7 @@ export async function pullTeamObjects(cwd: string, deps?: TeamObjectDeps): Promi
         await mkdir(path.dirname(file))
         await writeFile(file, content)
       }
+      const branch = teamObjectBranchLabel(wire.metadata)
       journal.manifest[key] = {
         kind: wire.kind,
         container: wire.container,
@@ -1150,6 +1244,7 @@ export async function pullTeamObjects(cwd: string, deps?: TeamObjectDeps): Promi
         hash,
         path: path.relative(cwd, file),
         authorUserId: typeof wire.author_user_id === "string" ? wire.author_user_id : "unknown",
+        ...(branch ? { branch } : {}),
       }
       pulled++
     }
@@ -1195,6 +1290,8 @@ export type TeamObjectStatus = {
   revoked: boolean
   cursor: number
   materialized: TeamObjectManifestEntry[]
+  /** Per-kind branch pins in force for this repo (S-FS4e). */
+  branchPins: Partial<Record<TeamObjectKind, string>>
   pendingCount: number
   pushedCount: number
   rejectedCount: number
@@ -1214,6 +1311,7 @@ export function summarizeTeamObjects(state: TeamSyncState, cwd: string): TeamObj
     materialized: Object.values(journal.manifest).toSorted((a, b) =>
       teamObjectChainKey(a.kind, a.container, a.name).localeCompare(teamObjectChainKey(b.kind, b.container, b.name)),
     ),
+    branchPins: journal.branchPins,
     pendingCount: journal.pending.length,
     pushedCount: Object.keys(journal.pushed).length,
     rejectedCount: Object.keys(journal.rejected).length,

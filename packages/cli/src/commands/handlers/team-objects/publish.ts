@@ -16,6 +16,7 @@ import {
   publishTeamObject,
   TEAM_GLOBAL_CONTAINER,
   validateTeamObject,
+  wireTeamObjectSupersedes,
   type TeamObjectKind,
   type TeamObjectWire,
 } from "@grist-ai/logic"
@@ -65,9 +66,13 @@ function sniffJsonDefinitionKind(content: string): "listener" | "workflow" {
  * chain. A code map (S-FS4d) rides the same command: the graph file
  * is published under the canonical `code-map` chain, stamped with
  * this repo's HEAD commit. Re-publishing an edited file supersedes the last known head
- * automatically. A gateway rejection (an over-ceiling envelope, an
- * enabling publish from a delegated key, …) surfaces with the
- * gateway's own reason — never folded into a generic failure.
+ * automatically. With `--branch <label>` (skills and agent
+ * definitions, S-FS4e) the publish instead forks a labeled line off
+ * the current head, or continues that line when it already has one —
+ * the variant-iteration path; the main line is untouched either way.
+ * A gateway rejection (an over-ceiling envelope, an enabling publish
+ * from a delegated key, …) surfaces with the gateway's own reason —
+ * never folded into a generic failure.
  */
 export default Runtime.handler(Commands.commands["team-objects"].commands.publish, (input) =>
   Effect.promise(async () => {
@@ -129,6 +134,13 @@ export default Runtime.handler(Commands.commands["team-objects"].commands.publis
     }
 
     const kind = Option.getOrUndefined(input.kind) ?? inferred
+    const branch = Option.getOrUndefined(input.branch)
+    if (branch !== undefined && kind !== "skill" && kind !== "agent_definition") {
+      // Branching is for authored variants (S-FS4e); a listener or
+      // workflow head governs behavior and stays single-line — the
+      // gateway's own reason, surfaced before anything is built.
+      return fail(`the gateway would reject this ${kind} (branch_not_supported) — fix the file and retry`)
+    }
     const container = input.global ? TEAM_GLOBAL_CONTAINER : containerForDirectory(cwd)
     const shared = { container, id: newTeamObjectId() }
     // A code-map snapshot must name its commit (admission requires
@@ -139,13 +151,14 @@ export default Runtime.handler(Commands.commands["team-objects"].commands.publis
     if (kind === "code_map" && !commitSha) {
       return fail("a code map must be stamped with a commit — run this inside the git repository it maps")
     }
-    const object: TeamObjectWire =
+    const built: TeamObjectWire =
       kind === "skill"
         ? buildSkillObject({
             ...shared,
             content,
             fallbackName,
             description: Option.getOrUndefined(input.description),
+            branch,
           })
         : kind === "workflow"
           ? buildWorkflowObject({ ...shared, content, fallbackName })
@@ -159,13 +172,16 @@ export default Runtime.handler(Commands.commands["team-objects"].commands.publis
                   commitSha: commitSha as string,
                   generatorVersion: graphGeneratorVersion(content),
                 })
-              : buildAgentDefinitionObject({ ...shared, content, fallbackName })
+              : buildAgentDefinitionObject({ ...shared, content, fallbackName, branch })
 
+    // Wire the supersedes the queue will use (the line's last known
+    // head; for a first branch publish, the main head it forks from)
+    // so the local admission below judges the push as it will travel.
+    const object = wireTeamObjectSupersedes(state.objects, built)
     const invalid = validateTeamObject(object)
     if (invalid) return fail(`the gateway would reject this ${kind} (${invalid}) — fix the file and retry`)
 
-    const chainKey = `${object.kind}:${object.container}:${object.name}`
-    const supersedes = state.objects.pushedHeads[chainKey] ?? state.objects.manifest[chainKey]?.id ?? null
+    const supersedes = object.supersedes ?? null
     const { queue, push } = await publishTeamObject(cwd, object)
     if (queue === "rejected") {
       const reason = (await loadTeamSyncState(cwd)).objects.rejected[object.id]?.reason ?? "rejected"
@@ -182,6 +198,7 @@ export default Runtime.handler(Commands.commands["team-objects"].commands.publis
       name: object.name,
       container: object.container,
       supersedes,
+      ...(branch ? { branch } : {}),
       stored,
       queued: !stored,
       ...(push.error ? { error: push.error } : {}),
