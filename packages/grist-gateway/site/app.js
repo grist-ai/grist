@@ -1394,11 +1394,20 @@ async function loadTeamObjects() {
         .map((object) => {
           const day = (ts) => new Date(ts).toLocaleDateString()
           const depth = object.is_head ? undefined : depthOf(object)
+          // Branch lines (S-FS4e): a chain can have several heads —
+          // the main line's reads "current", a branch head carries
+          // its label, and labeled history rows keep the label dimmed
+          // so a fork's versions read as one line.
+          const branch =
+            typeof object.metadata?.branch === "string" && object.metadata.branch
+              ? object.metadata.branch
+              : null
           return `<article class="memory-row${object.status === "archived" ? " is-archived" : ""}">
           <div class="memory-meta">
             <span class="pill">${escapeHtml(label)}</span>
             <span class="pill pill-dim">${escapeHtml(object.status)}</span>
-            ${object.is_head ? `<span class="pill">current</span>` : `<span class="pill pill-dim">${depth ? `v${depth}` : "history"}</span>`}
+            ${object.is_head ? (branch ? `<span class="pill">branch: ${escapeHtml(branch)}</span>` : `<span class="pill">current</span>`) : `<span class="pill pill-dim">${depth ? `v${depth}` : "history"}</span>`}
+            ${!object.is_head && branch ? `<span class="pill pill-dim">branch: ${escapeHtml(branch)}</span>` : ""}
             <code>${escapeHtml(object.name)}</code>
             <code>${escapeHtml(object.container)}</code>
             <span>by <code>${escapeHtml(object.author_user_id ?? "—")}</code></span>
