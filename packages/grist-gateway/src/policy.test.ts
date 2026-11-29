@@ -555,6 +555,102 @@ describe("object policy sweep (filesystem spec v1 §7 partition)", () => {
       rmSync(dir, { recursive: true, force: true })
     }
   })
+
+  test("a live fork archives nothing: neither the branch head nor the main head it hangs off", async () => {
+    const store = openGatewayStore()
+    const gw = createGateway({ store })
+    const a = makeAccount(store, "uid_a")
+    const teamId = makeTeam(store, a, [])
+
+    await pushObjects(gw, a.code, [skillObj()])
+    await pushObjects(gw, a.code, [
+      skillObj({
+        id: "obj_b1",
+        body: "alt v1: skip the queue check.",
+        supersedes: "obj_1",
+        metadata: { description: "Pre-deploy verification checklist", branch: "alt" },
+      }),
+    ])
+
+    // Supersession is line-relative: the fork did not supersede the
+    // main head on ITS line, and the branch is based on the current
+    // main head, so it is unresolved — the sweep changes nothing.
+    const sweep = runTeamObjectPolicySweep(store, { now: Date.now() })
+    expect(sweep.teams.find((team) => team.teamId === teamId)).toMatchObject({ archived: 0, flagged: 0 })
+    const rows = objectRowsById(store, teamId)
+    expect(rows.get("obj_1")?.status).toBe("active")
+    expect(rows.get("obj_b1")?.status).toBe("active")
+    const pulled = store.pullTeamObjects(teamId, { uid: a.uid }, 0)
+    expect(pulled.objects.map((row) => row.id).sort()).toEqual(["obj_1", "obj_b1"])
+  })
+
+  test("a main-line push past the fork point resolves the branch: the sweep archives its head, audited with both ids", async () => {
+    const store = openGatewayStore()
+    const gw = createGateway({ store })
+    const a = makeAccount(store, "uid_a")
+    const b = makeAccount(store, "uid_b")
+    const teamId = makeTeam(store, a, [b])
+
+    await pushObjects(gw, a.code, [skillObj()])
+    await pushObjects(gw, b.code, [
+      skillObj({
+        id: "obj_b1",
+        body: "alt v1: skip the queue check.",
+        supersedes: "obj_1",
+        metadata: { description: "Pre-deploy verification checklist", branch: "alt" },
+      }),
+    ])
+    // The resolution: a human lands a new main-line version,
+    // superseding the head the branch forked from.
+    await pushObjects(gw, a.code, [
+      skillObj({ id: "obj_2", body: "v2: the picked variant, on main.", supersedes: "obj_1" }),
+    ])
+    // A second branch forked off the NEW main head is not resolved
+    // by any of this — its fork point is the current main head.
+    await pushObjects(gw, b.code, [
+      skillObj({
+        id: "obj_c1",
+        body: "beta v1: try the canary first.",
+        supersedes: "obj_2",
+        metadata: { description: "Pre-deploy verification checklist", branch: "beta" },
+      }),
+    ])
+
+    const sweep = runTeamObjectPolicySweep(store, { now: Date.now() })
+    // obj_1 archives as superseded on main (rule 1); obj_b1 archives
+    // as resolved (rule 3). obj_c1 and obj_2 stay live heads.
+    expect(sweep.teams.find((team) => team.teamId === teamId)).toMatchObject({ archived: 2, flagged: 0 })
+    const rows = objectRowsById(store, teamId)
+    expect(rows.get("obj_1")?.status).toBe("archived")
+    expect(rows.get("obj_b1")?.status).toBe("archived")
+    expect(rows.get("obj_2")?.status).toBe("active")
+    expect(rows.get("obj_c1")?.status).toBe("active")
+
+    // The resolution audit row names both ids: the branch head as
+    // the entry, the resolving main-line version in the detail.
+    const audit = store
+      .teamMemoryAudit(teamId)
+      .filter((row) => row.actor_uid === "dreaming" && row.entry_id === "obj_b1")
+    expect(audit).toHaveLength(1)
+    expect(audit[0]).toMatchObject({ kind: "skill", action: "archive" })
+    expect(JSON.parse(audit[0]?.detail ?? "{}")).toEqual({
+      reason: "branch_resolved",
+      branch: "alt",
+      resolved_by: "obj_2",
+    })
+
+    // Pull converges: the live heads are the main head and the
+    // unresolved branch; both archived rows travel as tombstones.
+    const pulled = store.pullTeamObjects(teamId, { uid: a.uid }, 0)
+    expect(pulled.objects.map((row) => row.id).sort()).toEqual(["obj_2", "obj_c1"])
+    expect(pulled.tombstones.sort()).toEqual(["obj_1", "obj_b1"])
+
+    // Idempotent: a second sweep archives nothing more.
+    const auditCount = store.teamMemoryAudit(teamId).length
+    const again = runTeamObjectPolicySweep(store, { now: Date.now() })
+    expect(again.teams.find((team) => team.teamId === teamId)).toMatchObject({ archived: 0, flagged: 0 })
+    expect(store.teamMemoryAudit(teamId).length).toBe(auditCount)
+  })
 })
 
 describe("dashboard team memory surface", () => {

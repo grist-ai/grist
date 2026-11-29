@@ -978,3 +978,253 @@ describe("artifact admission (filesystem spec v1 §5, S-FS3)", () => {
     ])
   })
 })
+
+describe("version branching (S-FS4e)", () => {
+  function branchSkill(overrides?: Record<string, unknown>): Record<string, unknown> {
+    return skill({
+      metadata: { description: "Pre-deploy verification checklist", branch: "alt" },
+      ...overrides,
+    })
+  }
+
+  test("a labeled push forks a second head; the main line continues independently; pull returns both heads labeled", async () => {
+    const store = openGatewayStore()
+    const gw = createGateway({ store })
+    const a = makeAccount(store, "uid_a")
+    const b = makeAccount(store, "uid_b")
+    makeTeam(store, a, [b])
+
+    await call(gw, "/v1/team-objects/push", a.code, { objects: [skill()] })
+
+    // Fork: a labeled edit off the main head creates branch "alt".
+    const fork = await call(gw, "/v1/team-objects/push", b.code, {
+      objects: [branchSkill({ id: "obj_b1", body: "alt v1: skip the queue check.", supersedes: "obj_1" })],
+    })
+    expect(results(fork)).toEqual([{ id: "obj_b1", result: "stored" }])
+
+    // In the window right after the fork, pull serves BOTH heads: a
+    // fork supersedes its fork point only on the fork's line, so the
+    // main head is still a head — a fresh mirror must not lose main.
+    const afterFork = await call(gw, "/v1/team-objects/pull", a.code, { since_seq: 0 })
+    expect(pulled(afterFork).map((o) => o.id).sort()).toEqual(["obj_1", "obj_b1"])
+    expect(pulled(afterFork).every((o) => o.is_head)).toBe(true)
+
+    // The main line still advances off the same head, unlabeled.
+    const main = await call(gw, "/v1/team-objects/push", a.code, {
+      objects: [skill({ id: "obj_2", body: "v2: also check the queue depth.", supersedes: "obj_1" })],
+    })
+    expect(results(main)).toEqual([{ id: "obj_2", result: "stored" }])
+
+    // The branch continues under its label, off its own head.
+    const cont = await call(gw, "/v1/team-objects/push", b.code, {
+      objects: [branchSkill({ id: "obj_b2", body: "alt v2: and skip the cache warm.", supersedes: "obj_b1" })],
+    })
+    expect(results(cont)).toEqual([{ id: "obj_b2", result: "stored" }])
+
+    // Pull returns both heads, each labeled by its own metadata.
+    const pull = await call(gw, "/v1/team-objects/pull", a.code, { since_seq: 0 })
+    const heads = pulled(pull)
+    expect(heads.map((o) => o.id).sort()).toEqual(["obj_2", "obj_b2"])
+    expect(heads.every((o) => o.is_head)).toBe(true)
+    expect(heads.find((o) => o.id === "obj_2")?.metadata.branch).toBeUndefined()
+    expect(heads.find((o) => o.id === "obj_b2")?.metadata.branch).toBe("alt")
+
+    // List flags both tips as heads; the fork point and the branch's
+    // first version are history.
+    const list = await call(gw, "/v1/team-objects/list", a.code, {
+      container: "repo-x",
+      kind: "skill",
+      name: "deploy-check",
+    })
+    const rows = pulled(list)
+    expect(rows.map((o) => o.id).sort()).toEqual(["obj_1", "obj_2", "obj_b1", "obj_b2"])
+    expect(rows.filter((o) => o.is_head).map((o) => o.id).sort()).toEqual(["obj_2", "obj_b2"])
+  })
+
+  test("line discipline: unlabeled edits aim at main only, labels continue only their own line", async () => {
+    const store = openGatewayStore()
+    const gw = createGateway({ store })
+    const a = makeAccount(store, "uid_a")
+    makeTeam(store, a, [])
+
+    await call(gw, "/v1/team-objects/push", a.code, { objects: [skill()] })
+    await call(gw, "/v1/team-objects/push", a.code, {
+      objects: [branchSkill({ id: "obj_b1", body: "alt v1.", supersedes: "obj_1" })],
+    })
+
+    // An unlabeled edit off the branch head is stale: unlabeled
+    // pushes continue the main line, branches advance under a label.
+    const unlabeled = await call(gw, "/v1/team-objects/push", a.code, {
+      objects: [skill({ id: "obj_x1", body: "sneaky continuation.", supersedes: "obj_b1" })],
+    })
+    expect(results(unlabeled)).toEqual([{ id: "obj_x1", result: "rejected", reason: "stale_head" }])
+
+    // A labeled push under a NEW label off the branch head is stale:
+    // forks come off the main head, not off another branch.
+    const crossFork = await call(gw, "/v1/team-objects/push", a.code, {
+      objects: [
+        branchSkill({
+          id: "obj_x2",
+          body: "fork off a fork.",
+          supersedes: "obj_b1",
+          metadata: { description: "Pre-deploy verification checklist", branch: "beta" },
+        }),
+      ],
+    })
+    expect(results(crossFork)).toEqual([{ id: "obj_x2", result: "rejected", reason: "stale_head" }])
+
+    // Re-forking a live label from the main head is stale: the
+    // label's head is elsewhere; continue it there.
+    const reFork = await call(gw, "/v1/team-objects/push", a.code, {
+      objects: [branchSkill({ id: "obj_x3", body: "second alt fork.", supersedes: "obj_1" })],
+    })
+    expect(results(reFork)).toEqual([{ id: "obj_x3", result: "rejected", reason: "stale_head" }])
+
+    // A labeled push naming a non-head row of its own line is stale.
+    await call(gw, "/v1/team-objects/push", a.code, {
+      objects: [branchSkill({ id: "obj_b2", body: "alt v2.", supersedes: "obj_b1" })],
+    })
+    const behind = await call(gw, "/v1/team-objects/push", a.code, {
+      objects: [branchSkill({ id: "obj_x4", body: "alt off v1.", supersedes: "obj_b1" })],
+    })
+    expect(results(behind)).toEqual([{ id: "obj_x4", result: "rejected", reason: "stale_head" }])
+  })
+
+  test("the fifth live branch head is refused with branch_limit", async () => {
+    const store = openGatewayStore()
+    const gw = createGateway({ store })
+    const a = makeAccount(store, "uid_a")
+    makeTeam(store, a, [])
+
+    await call(gw, "/v1/team-objects/push", a.code, { objects: [skill()] })
+    // Four forks off the same main head (forking does not supersede
+    // it — the main head stays the main head throughout).
+    for (const label of ["b-one", "b-two", "b-three", "b-four"]) {
+      const fork = await call(gw, "/v1/team-objects/push", a.code, {
+        objects: [
+          branchSkill({
+            id: `obj_${label}`,
+            body: `${label} variant.`,
+            supersedes: "obj_1",
+            metadata: { description: "Pre-deploy verification checklist", branch: label },
+          }),
+        ],
+      })
+      expect(results(fork)).toEqual([{ id: `obj_${label}`, result: "stored" }])
+    }
+    const fifth = await call(gw, "/v1/team-objects/push", a.code, {
+      objects: [
+        branchSkill({
+          id: "obj_b-five",
+          body: "b-five variant.",
+          supersedes: "obj_1",
+          metadata: { description: "Pre-deploy verification checklist", branch: "b-five" },
+        }),
+      ],
+    })
+    expect(results(fifth)).toEqual([{ id: "obj_b-five", result: "rejected", reason: "branch_limit" }])
+
+    // The cap is on live branch heads, not on branch versions:
+    // continuing an existing branch still works at the cap.
+    const cont = await call(gw, "/v1/team-objects/push", a.code, {
+      objects: [
+        branchSkill({
+          id: "obj_b-one-2",
+          body: "b-one v2.",
+          supersedes: "obj_b-one",
+          metadata: { description: "Pre-deploy verification checklist", branch: "b-one" },
+        }),
+      ],
+    })
+    expect(results(cont)).toEqual([{ id: "obj_b-one-2", result: "stored" }])
+  })
+
+  test("admission: governing kinds cannot branch; labels are slugs; a label needs a head to fork from", async () => {
+    const store = openGatewayStore()
+    const gw = createGateway({ store })
+    const a = makeAccount(store, "uid_a")
+    makeTeam(store, a, [])
+    await call(gw, "/v1/team-objects/push", a.code, { objects: [skill()] })
+
+    // Listener and workflow heads govern behavior; a second head
+    // would make intake and liveness ambiguous, so the label is
+    // refused at admission — before any schema reading of the body.
+    for (const kind of ["listener", "workflow"] as const) {
+      const res = await call(gw, "/v1/team-objects/push", a.code, {
+        objects: [
+          {
+            id: `obj_${kind}`,
+            kind,
+            container: "repo-x",
+            name: `${kind}-one`,
+            body: "{}",
+            metadata: { branch: "alt" },
+            supersedes: "obj_1",
+          },
+        ],
+      })
+      expect(results(res)).toEqual([
+        { id: `obj_${kind}`, result: "rejected", reason: "branch_not_supported" },
+      ])
+    }
+
+    // A label that is not a slug.
+    const malformed = await call(gw, "/v1/team-objects/push", a.code, {
+      objects: [
+        branchSkill({
+          id: "obj_bad",
+          body: "bad label.",
+          supersedes: "obj_1",
+          metadata: { description: "Pre-deploy verification checklist", branch: "Not A Slug!" },
+        }),
+      ],
+    })
+    expect(results(malformed)).toEqual([{ id: "obj_bad", result: "rejected", reason: "invalid_branch" }])
+
+    // A labeled root: no head exists to fork from.
+    const root = await call(gw, "/v1/team-objects/push", a.code, {
+      objects: [branchSkill({ id: "obj_root", name: "fresh-skill", body: "labeled root." })],
+    })
+    expect(results(root)).toEqual([{ id: "obj_root", result: "rejected", reason: "invalid_branch" }])
+
+    // Agent definitions branch like skills.
+    await call(gw, "/v1/team-objects/push", a.code, { objects: [agentDef()] })
+    const defFork = await call(gw, "/v1/team-objects/push", a.code, {
+      objects: [
+        agentDef({
+          id: "def_2",
+          body: "You review diffs and insist on tests.",
+          supersedes: "def_1",
+          metadata: { tools: ["read"], branch: "strict" },
+        }),
+      ],
+    })
+    expect(results(defFork)).toEqual([{ id: "def_2", result: "stored" }])
+  })
+
+  test("branching is tenancy-scoped: a fork in one team is invisible to another", async () => {
+    const store = openGatewayStore()
+    const gw = createGateway({ store })
+    const a = makeAccount(store, "uid_a")
+    const b = makeAccount(store, "uid_b")
+    const c = makeAccount(store, "uid_c")
+    const d = makeAccount(store, "uid_d")
+    makeTeam(store, a, [b], "One")
+    makeTeam(store, c, [d], "Two")
+
+    await call(gw, "/v1/team-objects/push", a.code, { objects: [skill()] })
+    await call(gw, "/v1/team-objects/push", a.code, {
+      objects: [branchSkill({ id: "obj_b1", body: "alt v1.", supersedes: "obj_1" })],
+    })
+
+    const foreign = await call(gw, "/v1/team-objects/pull", d.code, { since_seq: 0 })
+    expect(pulled(foreign)).toEqual([])
+    // Team Two's own chain under the same name is independent: its
+    // root stores, and its own fork works off its own head.
+    await call(gw, "/v1/team-objects/push", d.code, { objects: [skill()] })
+    const ownFork = await call(gw, "/v1/team-objects/push", d.code, {
+      objects: [branchSkill({ id: "obj_b1", body: "team two alt.", supersedes: "obj_1" })],
+    })
+    expect(results(ownFork)).toEqual([{ id: "obj_b1", result: "stored" }])
+  })
+})
