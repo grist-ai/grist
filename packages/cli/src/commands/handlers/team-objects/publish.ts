@@ -4,6 +4,7 @@ import path from "node:path"
 import { Effect, Option } from "effect"
 import {
   buildAgentDefinitionObject,
+  buildBotObject,
   buildListenerObject,
   buildSkillObject,
   buildWorkflowObject,
@@ -19,12 +20,16 @@ import {
 import { Commands } from "../../commands"
 import { Runtime } from "../../../framework/runtime"
 
-/** Which JSON definition kind a `.json` file carries, by its trigger shape. */
-function sniffJsonDefinitionKind(content: string): "listener" | "workflow" {
+/** Which JSON definition kind a `.json` file carries, by its shape. */
+function sniffJsonDefinitionKind(content: string): "listener" | "workflow" | "bot" {
   try {
     const parsed: unknown = JSON.parse(content)
     if (!parsed || typeof parsed !== "object" || Array.isArray(parsed)) return "workflow"
-    const trigger = (parsed as Record<string, unknown>).trigger
+    const record = parsed as Record<string, unknown>
+    // A bot definition (bot spec v1 §4) is the one carrying standing
+    // instructions for a named agent — no other kind has the field.
+    if ("standing_instructions" in record || "agent" in record) return "bot"
+    const trigger = record.trigger
     if (!trigger || typeof trigger !== "object" || Array.isArray(trigger)) return "workflow"
     const keys = Object.keys(trigger as Record<string, unknown>)
     return keys.includes("source") || keys.includes("event") ? "listener" : "workflow"
@@ -36,12 +41,13 @@ function sniffJsonDefinitionKind(content: string): "listener" | "workflow" {
 /**
  * `grist team-objects publish <path>` — the v1 authoring path for the
  * team filesystem (filesystem spec v1 §6): read a local skill, agent
- * definition, listener or workflow, validate it the way the gateway
- * will, and push it as a new version of its (container, kind, name)
- * chain. Re-publishing an edited file supersedes the last known head
- * automatically. A gateway rejection (an over-ceiling envelope, an
- * enabling publish from a delegated key, …) surfaces with the
- * gateway's own reason — never folded into a generic failure.
+ * definition, listener, workflow or bot, validate it the way the
+ * gateway will, and push it as a new version of its (container, kind,
+ * name) chain. Re-publishing an edited file supersedes the last known
+ * head automatically. A gateway rejection (an over-ceiling envelope,
+ * an enabling publish from a delegated key, an unresolvable bot
+ * reference, …) surfaces with the gateway's own reason — never folded
+ * into a generic failure.
  */
 export default Runtime.handler(Commands.commands["team-objects"].commands.publish, (input) =>
   Effect.promise(async () => {
@@ -72,12 +78,14 @@ export default Runtime.handler(Commands.commands["team-objects"].commands.publis
           inferred = "skill"
           fallbackName = path.basename(resolved).replace(/\.md$/, "")
         } else if (resolved.endsWith(".json")) {
-          // Listener and workflow definitions are both JSON documents
-          // (next-block spec §§6, 6.4); the object takes the file's
-          // name. The trigger tells them apart: a listener's carries
-          // `source`/`event`, a workflow's carries `listener` or
-          // `schedule` beside its steps. Unparseable JSON falls to
-          // workflow, whose validation reports the shape failure.
+          // Listener, workflow and bot definitions are all JSON
+          // documents (next-block spec §§6, 6.4; bot spec v1 §4); the
+          // object takes the file's name. The shape tells them apart:
+          // a bot carries `standing_instructions`, a listener's
+          // trigger carries `source`/`event`, a workflow's carries
+          // `listener` or `schedule` beside its steps. Unparseable
+          // JSON falls to workflow, whose validation reports the
+          // shape failure.
           inferred = sniffJsonDefinitionKind(content)
           fallbackName = path.basename(resolved).replace(/\.json$/, "")
         } else {
@@ -109,7 +117,9 @@ export default Runtime.handler(Commands.commands["team-objects"].commands.publis
           ? buildWorkflowObject({ ...shared, content, fallbackName })
           : kind === "listener"
             ? buildListenerObject({ ...shared, content, fallbackName })
-            : buildAgentDefinitionObject({ ...shared, content, fallbackName })
+            : kind === "bot"
+              ? buildBotObject({ ...shared, content, fallbackName })
+              : buildAgentDefinitionObject({ ...shared, content, fallbackName })
 
     const invalid = validateTeamObject(object)
     if (invalid) return fail(`the gateway would reject this ${kind} (${invalid}) — fix the file and retry`)
