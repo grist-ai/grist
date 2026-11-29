@@ -117,6 +117,7 @@ export {
 export {
   TEAM_GLOBAL_CONTAINER,
   buildAgentDefinitionObject,
+  buildBotObject,
   buildListenerObject,
   buildSkillObject,
   buildWorkflowObject,
