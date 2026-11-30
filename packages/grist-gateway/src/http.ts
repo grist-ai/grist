@@ -43,6 +43,7 @@ import {
 } from "./listeners.js"
 import { parseWorkflowDefinition, workflowRunEnvelopes } from "./workflows.js"
 import { parseBotDefinition } from "./bots.js"
+import { parseAgentAdapter } from "./actors.js"
 import { findSecretKind } from "./secrets-scan.js"
 import { canonicalApiKey } from "./codes.js"
 import { parseMasterKey } from "./provider-keys.js"
@@ -1457,6 +1458,15 @@ export function createGateway(opts: GatewayOptions = {}) {
         return fail("invalid_branch", container)
       }
       if (supersedes === null) return fail("invalid_branch", container)
+    }
+    // Adapter block (universal interface spec v1 §4.2, S-UNI1): an
+    // external-agent registration rides in an agent definition's
+    // metadata as `adapter`. It belongs to no other kind, and on an
+    // agent definition it must parse — a malformed registration is a
+    // rejection, not a silently native definition.
+    if (metadata.adapter !== undefined) {
+      if (kind !== "agent_definition") return fail("invalid_adapter", container)
+      if (!parseAgentAdapter(metadata.adapter)) return fail("invalid_adapter", container)
     }
     const schemaError =
       kind === "skill"

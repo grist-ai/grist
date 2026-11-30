@@ -1404,6 +1404,37 @@ function botSummaryHtml(object) {
   return `<p class="memory-content"><span class="pill${enabled ? "" : " pill-dim"}">${enabled ? "enabled" : "disabled"}</span> ${bits.join(" · ")}</p>`
 }
 
+/**
+ * An agent-definition row's adapter summary (universal interface
+ * spec v1 §4.2, S-UNI1): a definition whose metadata carries a valid
+ * adapter block is an external-agent registration, so the row leads
+ * with the actor it names — driver, tier, cost class. A definition
+ * without a valid adapter is an ordinary native definition and shows
+ * no summary line, like every other kind.
+ */
+function agentDefinitionSummaryHtml(object) {
+  const adapter = object.metadata?.adapter
+  if (!adapter || typeof adapter !== "object" || Array.isArray(adapter)) return ""
+  const tiers = ["local_cli", "remote_api", "mcp"]
+  const drivers = [
+    "grist_native",
+    "claude_code",
+    "codex",
+    "opencode",
+    "hermes",
+    "openclaw",
+    "cursor",
+    "grok_build",
+    "antigravity",
+    "custom",
+  ]
+  const costClasses = ["subscription_sunk", "metered_api", "local_free"]
+  if (!tiers.includes(adapter.tier)) return ""
+  if (!drivers.includes(adapter.driver)) return ""
+  if (!costClasses.includes(adapter.cost_class)) return ""
+  return `<p class="memory-content">actor: ${escapeHtml(adapter.driver)} · ${escapeHtml(adapter.tier)} · ${escapeHtml(adapter.cost_class)}</p>`
+}
+
 function setTeamFsKind(kind) {
   teamFsKind = kind
   for (const button of document.querySelectorAll("[data-fs-kind]")) {
@@ -1502,6 +1533,7 @@ async function loadTeamObjects() {
           ${kind === "listener" ? listenerSummaryHtml(object) : ""}
           ${kind === "code_map" ? codeMapSummaryHtml(object) : ""}
           ${kind === "bot" ? botSummaryHtml(object) : ""}
+          ${kind === "agent_definition" ? agentDefinitionSummaryHtml(object) : ""}
           <details class="object-body"><summary>View body</summary><pre>${escapeHtml(object.body)}</pre></details>
           ${object.status !== "archived" && kind !== "code_map" ? `<div><button class="text-btn" type="button" data-remove-object="${escapeHtml(object.id)}">Remove</button></div>` : ""}
         </article>`
