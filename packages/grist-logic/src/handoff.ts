@@ -488,6 +488,10 @@ export async function captureActorOutcome(input: {
   directory: string
   container: string
   actor: string
+  /** The registration's cost class (S-UNI5): recorded with the
+   * outcome so the container's metered-spend accounting keys on
+   * what the actor was when it ran, not on a later edit. */
+  costClass?: string
   request: string
   run: ActorRun
   sessionID: string
@@ -518,6 +522,18 @@ export async function captureActorOutcome(input: {
         }
       : undefined
 
+  // The run's real reported cost and usage, recorded with every
+  // grade (S-UNI5): the metered cap and the cross-actor audit trail
+  // account from these fields, and they carry only what the driver
+  // actually reported — a run with no reported cost leaves the
+  // fields absent, which accounting reads as unpriced usage.
+  const costMetadata: Record<string, string> = {
+    ...(input.costClass ? { cost_class: input.costClass } : {}),
+    ...(input.run.costUSD !== undefined ? { cost_usd: String(input.run.costUSD) } : {}),
+    ...(input.run.inputTokens !== undefined ? { input_tokens: String(input.run.inputTokens) } : {}),
+    ...(input.run.outputTokens !== undefined ? { output_tokens: String(input.run.outputTokens) } : {}),
+  }
+
   if (grade === "failed") {
     const rechecked = input.run.status === "succeeded" && verify.status === "failed"
     const evidence = rechecked
@@ -535,6 +551,7 @@ export async function captureActorOutcome(input: {
         actor: input.actor,
         grade: "failed",
         request: truncate(input.request, 300),
+        ...costMetadata,
         ...(rechecked && input.verifyCommand ? { check: input.verifyCommand.command } : {}),
       },
     })
@@ -557,7 +574,7 @@ export async function captureActorOutcome(input: {
       container: input.container,
       outcome: "tests_passed",
       sessionID: input.sessionID,
-      metadata: { kind: "verified_change", actor: input.actor, grade: "verified", signature },
+      metadata: { kind: "verified_change", actor: input.actor, grade: "verified", signature, ...costMetadata },
     })
     return { grade, reason, changedFiles, ...(record ? { record } : {}), ...(verifyInfo ? { verify: verifyInfo } : {}) }
   }
@@ -570,6 +587,10 @@ export async function captureActorOutcome(input: {
     container: input.container,
     actor: input.actor,
     sessionID: input.sessionID,
+    ...(input.costClass ? { costClass: input.costClass } : {}),
+    ...(input.run.costUSD !== undefined ? { costUSD: input.run.costUSD } : {}),
+    ...(input.run.inputTokens !== undefined ? { inputTokens: input.run.inputTokens } : {}),
+    ...(input.run.outputTokens !== undefined ? { outputTokens: input.run.outputTokens } : {}),
     ...(input.now !== undefined ? { now: input.now } : {}),
   })
   return { grade, reason, changedFiles, attested, ...(verifyInfo ? { verify: verifyInfo } : {}) }

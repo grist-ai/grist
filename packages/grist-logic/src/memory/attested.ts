@@ -22,6 +22,15 @@ export type AttestedRecord = {
   /** The actor (agent definition name) that reported the outcome. */
   actor: string
   sessionID?: string
+  /** The registration's cost class at capture time (S-UNI5): the
+   * metered-spend accounting keys on it, so a registration edited
+   * later cannot rewrite what its runs were when they ran. */
+  costClass?: string
+  /** The run's real reported cost in USD, when the driver reported
+   * one. Absent means unpriced usage, never zero spend. */
+  costUSD?: number
+  inputTokens?: number
+  outputTokens?: number
   createdAt: number
 }
 
@@ -47,6 +56,10 @@ export function recordAttested(input: {
   container: string
   actor: string
   sessionID?: string
+  costClass?: string
+  costUSD?: number
+  inputTokens?: number
+  outputTokens?: number
   now?: number
 }): AttestedRecord {
   const filePath = attestedPath(input.cwd)
@@ -57,6 +70,10 @@ export function recordAttested(input: {
     container: input.container,
     actor: input.actor,
     ...(input.sessionID ? { sessionID: input.sessionID } : {}),
+    ...(input.costClass ? { costClass: input.costClass } : {}),
+    ...(input.costUSD !== undefined ? { costUSD: input.costUSD } : {}),
+    ...(input.inputTokens !== undefined ? { inputTokens: input.inputTokens } : {}),
+    ...(input.outputTokens !== undefined ? { outputTokens: input.outputTokens } : {}),
     createdAt: input.now ?? Date.now(),
   }
   shape.records.push(record)

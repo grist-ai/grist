@@ -57,6 +57,7 @@ export type TeamObjectKind =
   | "workflow"
   | "code_map"
   | "bot"
+  | "actor_policy"
 
 /** One object version as it travels the push/pull wire (filesystem spec v1 §6). */
 export type TeamObjectWire = {

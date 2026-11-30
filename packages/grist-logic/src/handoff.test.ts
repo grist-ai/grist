@@ -19,6 +19,7 @@ import {
   storeHandoffPacket,
   type HandoffPacket,
 } from "./handoff.js"
+import { listAttested } from "./memory/attested.js"
 import { createFileStore } from "./memory/file-store.js"
 
 function tempDir(prefix: string): string {
@@ -443,3 +444,96 @@ describe("captureActorOutcome", () => {
 function listAttestedEmpty(dir: string): boolean {
   return attestedContextFor(dir, "repo").length === 0
 }
+
+describe("captureActorOutcome cost recording (S-UNI5)", () => {
+  const passingCheck = async () => ({ status: "passed" as const, outputTail: "3 pass" })
+  const verifyCommand = { command: "node verify.js", source: "package.json scripts.test" }
+
+  test("a verified record carries the run's real reported cost, tokens and cost class", async () => {
+    const dir = gitRepo()
+    const store = createFileStore({ cwd: dir })
+    const before = snapshotGitState(dir)
+    fs.writeFileSync(path.join(dir, "solution.txt"), "the right answer\n")
+    const after = snapshotGitState(dir)
+    const result = await captureActorOutcome({
+      store,
+      directory: dir,
+      container: "repo",
+      actor: "fix-actor",
+      costClass: "metered_api",
+      request: "Write the right answer into solution.txt",
+      run: { status: "succeeded", text: "Done.", costUSD: 1.25, inputTokens: 1200, outputTokens: 300 },
+      sessionID: "ses_cost",
+      before,
+      after,
+      verifyCommand,
+      runCheck: passingCheck,
+    })
+    expect(result.grade).toBe("verified")
+    expect(result.record?.metadata).toMatchObject({
+      cost_class: "metered_api",
+      cost_usd: "1.25",
+      input_tokens: "1200",
+      output_tokens: "300",
+    })
+  })
+
+  test("a failed record carries the same fields; a run reporting no cost leaves them absent", async () => {
+    const dir = tempDir("grist-grade-cost-failed-")
+    const store = createFileStore({ cwd: dir })
+    const priced = await captureActorOutcome({
+      store,
+      directory: dir,
+      container: "repo",
+      actor: "guess-actor",
+      costClass: "metered_api",
+      request: "Write the right answer into solution.txt",
+      run: { status: "failed", text: "", error: "boom", costUSD: 0.5, inputTokens: 10, outputTokens: 2 },
+      sessionID: "ses_cost_f",
+      before: { files: {} },
+      after: { files: {} },
+      verifyCommand,
+      runCheck: passingCheck,
+    })
+    expect(priced.grade).toBe("failed")
+    expect(priced.record?.metadata).toMatchObject({ cost_class: "metered_api", cost_usd: "0.5" })
+
+    const unpriced = await captureActorOutcome({
+      store,
+      directory: dir,
+      container: "repo",
+      actor: "quiet-actor",
+      costClass: "metered_api",
+      request: "Try something else",
+      run: { status: "failed", text: "", error: "boom" },
+      sessionID: "ses_cost_u",
+      before: { files: {} },
+      after: { files: {} },
+      verifyCommand,
+      runCheck: passingCheck,
+    })
+    expect(unpriced.record?.metadata?.cost_class).toBe("metered_api")
+    expect(unpriced.record?.metadata?.cost_usd).toBeUndefined()
+  })
+
+  test("an attested report carries cost fields in the attested store", async () => {
+    const dir = tempDir("grist-grade-cost-attested-")
+    const store = createFileStore({ cwd: dir })
+    const result = await captureActorOutcome({
+      store,
+      directory: dir,
+      container: "repo",
+      actor: "report-actor",
+      costClass: "metered_api",
+      request: "Summarize the repo",
+      run: { status: "succeeded", text: "It is a small repo.", costUSD: 0.25, inputTokens: 100, outputTokens: 20 },
+      sessionID: "ses_cost_a",
+      before: { files: {} },
+      after: { files: {} },
+    })
+    expect(result.grade).toBe("attested")
+    const attested = listAttested({ cwd: dir, container: "repo" })
+    expect(attested).toHaveLength(1)
+    expect(attested[0]).toMatchObject({ costClass: "metered_api", costUSD: 0.25, inputTokens: 100, outputTokens: 20 })
+  })
+})

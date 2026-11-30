@@ -1,5 +1,6 @@
 import { spawn } from "node:child_process"
 import type { ListenerCycleResult, ListenerExecRun, ListenerRunnerStatus } from "@grist-ai/logic"
+import { resolveActor } from "../../../run/actor"
 import { selfCommand } from "../../../util/process"
 
 /**
@@ -77,19 +78,63 @@ export function formatCycleResult(result: ListenerCycleResult): string {
  * sharing included). The request's environment/conversation/agent
  * targets map to the run's own flags. Success = clean exit with no
  * error event in the JSON stream.
+ *
+ * Bot bridge (S-UNI5): when the claim resolved a bot binding, the
+ * run fires as the bot. If the bot's agent (or, without a bot, the
+ * request target's agent) resolves to a registration with an
+ * adapter, the child run goes through the actor spine
+ * (`grist run --actor <name>`) instead of the native loop — the
+ * smallest honest bridge: the same child-process seam, the same
+ * JSON stream contract, the same completion and spend reporting.
+ * Its limits, stated plainly:
+ * - Envelope and claim-time governance are unchanged: the gateway
+ *   judged the envelope (and team policy) before the claim, so
+ *   breaches park and denials refuse exactly as for native runs.
+ * - The actor spine enforces team policy again in the child, so a
+ *   policy that changed between claim and execution still refuses;
+ *   the refusal surfaces as this run's error.
+ * - External actors run in the repo directory: the actor spine
+ *   takes no environment, so a bot's environment applies to native
+ *   dispatches only. A bot's home conversation (S-BOT2) is not
+ *   built; the run joins the request target's conversation when
+ *   one is named, else the actor run creates its own.
+ * - Resumed runs (a session id is present) always go native: an
+ *   external actor's session cannot be resumed by the native loop,
+ *   and pretending otherwise would corrupt the thread.
+ * - In-run cross-boundary permission asks cannot park for an
+ *   external actor: Grist does not mediate the external CLI's tool
+ *   calls, so there is no ask event to park. The external CLI runs
+ *   under its own permission posture inside the repo.
  */
-export const execListenerRun: ListenerExecRun = (input) =>
-  new Promise((resolve) => {
-    const args = [
-      "run",
-      "--format",
-      "json",
-      ...(input.environment ? ["--env", input.environment] : []),
-      ...(input.conversation ? ["--conversation", input.conversation] : []),
-      ...(input.agent ? ["--agent", input.agent] : []),
-      ...(input.sessionId ? ["--session", input.sessionId] : []),
-      input.prompt,
-    ]
+export const execListenerRun: ListenerExecRun = async (input) => {
+  const effectiveAgent = input.bot?.agent ?? input.agent
+  const actor =
+    !input.sessionId && effectiveAgent
+      ? await resolveActor(input.directory, effectiveAgent).catch(() => undefined)
+      : undefined
+  const args = actor
+    ? [
+        "run",
+        "--format",
+        "json",
+        "--actor",
+        effectiveAgent as string,
+        ...(input.conversation ? ["--conversation", input.conversation] : []),
+        input.prompt,
+      ]
+    : [
+        "run",
+        "--format",
+        "json",
+        ...(input.environment ?? input.bot?.environment.name
+          ? ["--env", (input.environment ?? input.bot?.environment.name) as string]
+          : []),
+        ...(input.conversation ? ["--conversation", input.conversation] : []),
+        ...(input.agent ? ["--agent", input.agent] : []),
+        ...(input.sessionId ? ["--session", input.sessionId] : []),
+        input.prompt,
+      ]
+  return new Promise((resolve) => {
     const command = selfCommand()
     const child = spawn(command[0] as string, [...command.slice(1), ...args], {
       cwd: input.directory,
@@ -124,11 +169,15 @@ export const execListenerRun: ListenerExecRun = (input) =>
             action?: string
             resources?: unknown
             properties?: { action?: string; resources?: unknown }
-            error?: { data?: { message?: string }; name?: string }
+            error?: { data?: { message?: string }; name?: string; message?: string }
           }
           if (typeof event.sessionID === "string") sessionId = event.sessionID
           if (event.type === "error") {
-            streamError = event.error?.data?.message ?? event.error?.name ?? "the run reported an error"
+            // The actor spine's error lines carry the message at the
+            // top level (a policy refusal reads exactly as it was
+            // refused); native error events nest it under data.
+            streamError =
+              event.error?.data?.message ?? event.error?.message ?? event.error?.name ?? "the run reported an error"
           }
           // A permission ask in a headless run is never answered —
           // the deferred fails and the run stops. Remember the ask
@@ -175,3 +224,4 @@ export const execListenerRun: ListenerExecRun = (input) =>
       })
     })
   })
+}

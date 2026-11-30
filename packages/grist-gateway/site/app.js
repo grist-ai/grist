@@ -1121,6 +1121,7 @@ async function loadTeam() {
     void loadTeamMemory()
     void loadTeamObjects()
     void loadTeamAcl()
+    void loadTeamActorRuns()
     document.getElementById("team-usage-total").textContent =
       `$${Number(usage.data.total_spent_usd ?? 0).toFixed(2)} spent by the team in total.`
     document.getElementById("team-usage").innerHTML = (usage.data.members ?? [])
@@ -1264,6 +1265,7 @@ const FS_OBJECT_LABELS = {
   listener: "listener",
   code_map: "code map",
   bot: "bot",
+  actor_policy: "actor policy",
 }
 const FS_OBJECT_TITLES = {
   skill: "Team skills",
@@ -1273,6 +1275,7 @@ const FS_OBJECT_TITLES = {
   listener: "Team listeners",
   code_map: "Team code maps",
   bot: "Team bots",
+  actor_policy: "Team actor policies",
 }
 const FS_OBJECT_EMPTY = {
   skill: "No skills match. Team skills appear here as members publish them.",
@@ -1283,6 +1286,8 @@ const FS_OBJECT_EMPTY = {
   listener: "No listeners match. Listeners appear here as members publish them.",
   code_map: "No code maps match. Code maps appear here as members' harnesses share generated snapshots.",
   bot: "No bots match. Bots appear here as members publish them.",
+  actor_policy:
+    "No actor policies match. A container's policy appears here when a team owner or container admin publishes one (grist team-objects publish, kind actor_policy).",
 }
 
 /**
@@ -1435,6 +1440,38 @@ function agentDefinitionSummaryHtml(object) {
   return `<p class="memory-content">actor: ${escapeHtml(adapter.driver)} · ${escapeHtml(adapter.tier)} · ${escapeHtml(adapter.cost_class)}</p>`
 }
 
+/**
+ * An actor-policy row's summary (universal interface spec §9,
+ * S-UNI5): the governance document is JSON, so the row leads with
+ * what it decides — the deny list, the allowlist when one is set,
+ * and the metered cap — parsed from the body the gateway admitted.
+ */
+function actorPolicySummaryHtml(object) {
+  let policy
+  try {
+    policy = JSON.parse(object.body)
+  } catch {
+    return ""
+  }
+  if (!policy || typeof policy !== "object" || Array.isArray(policy)) return ""
+  const bits = []
+  const deny = Array.isArray(policy.deny) ? policy.deny : []
+  const allow = Array.isArray(policy.allow) ? policy.allow : []
+  if (deny.length) {
+    bits.push(`denies ${deny.map((name) => `<code>${escapeHtml(String(name))}</code>`).join(", ")}`)
+  }
+  if (allow.length) {
+    bits.push(`allows only ${allow.map((name) => `<code>${escapeHtml(String(name))}</code>`).join(", ")}`)
+  }
+  if (!deny.length && !allow.length) bits.push("no actor restrictions")
+  if (typeof policy.metered_cap_usd === "number") {
+    bits.push(`metered cap $${policy.metered_cap_usd} across all actors`)
+  } else {
+    bits.push("no metered cap")
+  }
+  return `<p class="memory-content">${bits.join(" · ")}</p>`
+}
+
 function setTeamFsKind(kind) {
   teamFsKind = kind
   for (const button of document.querySelectorAll("[data-fs-kind]")) {
@@ -1534,6 +1571,7 @@ async function loadTeamObjects() {
           ${kind === "code_map" ? codeMapSummaryHtml(object) : ""}
           ${kind === "bot" ? botSummaryHtml(object) : ""}
           ${kind === "agent_definition" ? agentDefinitionSummaryHtml(object) : ""}
+          ${kind === "actor_policy" ? actorPolicySummaryHtml(object) : ""}
           <details class="object-body"><summary>View body</summary><pre>${escapeHtml(object.body)}</pre></details>
           ${object.status !== "archived" && kind !== "code_map" ? `<div><button class="text-btn" type="button" data-remove-object="${escapeHtml(object.id)}">Remove</button></div>` : ""}
         </article>`
@@ -1662,6 +1700,71 @@ document.getElementById("team-acl-list")?.addEventListener("click", async (event
   }
   document.getElementById("team-acl-msg").textContent =
     result.data.error ?? "Couldn’t revoke that grant."
+})
+
+/**
+ * Cross-actor run trail (S-UNI5, spec §9): one list over
+ * /v1/team-objects/runs — graded outcomes and unattended queue runs
+ * normalized by the gateway into one row per run. The view shows
+ * exactly what was recorded: the actor, the grade or lifecycle
+ * state, and the run's own reported cost or usage. Nothing is
+ * estimated here; a run that reported no cost shows usage or
+ * nothing, never a dollar figure.
+ */
+let teamRunsLoad = 0
+
+async function loadTeamActorRuns() {
+  const gen = ++teamRunsLoad
+  const body = {}
+  const container = document.getElementById("team-runs-container").value.trim()
+  if (container) body.container = container
+  const result = await teamCall("/v1/team-objects/runs", body)
+  if (gen !== teamRunsLoad) return
+  const msg = document.getElementById("team-runs-msg")
+  if (result.status !== 200) {
+    msg.textContent = result.data.error ?? "Couldn’t load actor runs."
+    return
+  }
+  msg.textContent = ""
+  const runs = result.data.runs ?? []
+  const usage = (run) => {
+    const bits = []
+    if (typeof run.input_tokens === "number" || typeof run.output_tokens === "number") {
+      bits.push(`${run.input_tokens ?? 0} in / ${run.output_tokens ?? 0} out tokens`)
+    }
+    return bits.join(" · ")
+  }
+  document.getElementById("team-runs-list").innerHTML = runs.length
+    ? runs
+        .map((run) => {
+          const when = new Date(run.at).toLocaleString()
+          const grade = run.grade
+            ? `<span class="pill${run.grade === "failed" ? " pill-dim" : ""}">${escapeHtml(run.grade)}</span>`
+            : `<span class="pill pill-dim">${escapeHtml(run.state ?? "recorded")}</span>`
+          const money =
+            typeof run.cost_usd === "number"
+              ? `$${Number(run.cost_usd).toFixed(4)} reported cost`
+              : typeof run.spend_usd === "number"
+                ? `$${Number(run.spend_usd).toFixed(4)} gateway spend`
+                : ""
+          const detail = [money, usage(run)].filter(Boolean).join(" · ")
+          return `<article class="admin-row">
+          <span>${escapeHtml(when)}</span>
+          <code>${escapeHtml(run.container)}</code>
+          <span>${run.external ? "actor" : "native"} <code>${escapeHtml(run.actor)}</code></span>
+          ${grade}
+          <span>${escapeHtml(run.source)}${run.label ? ` · ${escapeHtml(run.label)}` : ""}</span>
+          ${detail ? `<span>${escapeHtml(detail)}</span>` : ""}
+          ${run.author_user_id ? `<span>by <code>${escapeHtml(run.author_user_id)}</code></span>` : ""}
+        </article>`
+        })
+        .join("")
+    : `<p class="muted">No runs recorded yet. Graded outcomes and unattended runs appear here as the team's actors work.</p>`
+}
+
+document.getElementById("team-runs-filter")?.addEventListener("submit", (event) => {
+  event.preventDefault()
+  void loadTeamActorRuns()
 })
 
 async function loadModels() {

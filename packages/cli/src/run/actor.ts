@@ -6,6 +6,7 @@ import { Schema } from "effect"
 import fs from "node:fs"
 import path from "node:path"
 import {
+  actorPolicyDenial,
   agentAdapterFromFrontmatter,
   assembleHandoffPacket,
   attestedContextFor,
@@ -17,12 +18,16 @@ import {
   failedApproachesFromHits,
   failedApproachesFromRecords,
   gateDisplayLine,
+  listAttested,
+  loadActorPolicy,
   loadTeamSyncState,
   mergeRecallHits,
+  meteredSpendFromOutcomes,
   parseAgentAdapter,
   parseObjectFrontmatter,
   queueTeamMemoryPush,
   recallTeamMemory,
+  recordGateDecision,
   renderInvocation,
   runClaudeActor,
   runCodexActor,
@@ -107,6 +112,14 @@ import { errorMessage } from "../util/error"
  * run rides in the input's `gate` field and is recorded the same
  * additive way (`gate_source`, `gate_reason` in session metadata,
  * the `gate` object in the JSON result).
+ *
+ * S-UNI5 — team policy: before anything spawns, the spine reads the
+ * container's actor policy from the team mirror and refuses a
+ * denied actor, or a metered actor on a container at its recorded
+ * spend cap, recording the refusal as a gate decision. Because
+ * every surface funnels through here, the refusal is total across
+ * Grist clients; it is governance plus audit, not a sandbox
+ * against the machine's owner.
  */
 
 export type ActorRunInput = {
@@ -176,6 +189,53 @@ export async function runExternalActor(input: ActorRunInput): Promise<void> {
       input,
       `Actor ${input.actor} uses driver ${resolved.adapter.driver}, which has no run adapter yet: claude_code, codex, opencode, hermes and openclaw run so far (grist actors detect shows what is installed)`,
     )
+  }
+
+  // Team policy (S-UNI5, UNI spec §9): the container's actor policy
+  // governs this spine, which is where explicit --actor picks, pins
+  // and Auto decisions all land — so a denial here refuses every
+  // client surface at once, and a pin or an explicit pick never
+  // overrides policy. The refusal is recorded as a gate decision
+  // before anything spawns, so the run leaves its record even
+  // though it never ran. Enforcement boundary: this is a Grist
+  // client enforcing team governance; the machine's owner can
+  // always run the underlying CLI directly, outside Grist.
+  const loadedPolicy = await loadActorPolicy(directory).catch(() => undefined)
+  if (loadedPolicy) {
+    const container = containerForDirectory(directory)
+    const refuse = (reason: string) => {
+      recordGateDecision(directory, {
+        source: input.gate?.source ?? "explicit",
+        container,
+        request: message.slice(0, 300),
+        requiredCapabilities: [],
+        chosen: resolved.name,
+        reason,
+        candidates: [],
+      })
+      return fail(
+        input,
+        `${reason}. Team policy governs every Grist surface: an explicit pick or a pin does not override it. ` +
+          `Change it with: grist team-objects publish <policy file> --kind actor_policy`,
+      )
+    }
+    const denial = actorPolicyDenial(loadedPolicy.policy, resolved.name)
+    if (denial) return refuse(denial)
+    const capUsd = loadedPolicy.policy.metered_cap_usd
+    if (capUsd !== undefined && resolved.adapter.cost_class === "metered_api") {
+      const policyStore = createMemoryStore({ cwd: directory })
+      const policyRecords = policyStore?.list ? await policyStore.list().catch(() => []) : []
+      const recorded = meteredSpendFromOutcomes({
+        records: policyRecords,
+        attested: listAttested({ cwd: directory, container }),
+        container,
+      }).spendUsd
+      if (recorded >= capUsd) {
+        return refuse(
+          `team policy caps metered spend for this container at $${capUsd} and $${recorded} is already recorded from graded outcomes`,
+        )
+      }
+    }
   }
 
   const client = OpenCode.make({
@@ -255,6 +315,7 @@ export async function runExternalActor(input: ActorRunInput): Promise<void> {
     directory,
     container,
     actor: resolved.name,
+    costClass: resolved.adapter.cost_class,
     request: message,
     run: outcome,
     sessionID,

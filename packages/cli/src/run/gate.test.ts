@@ -108,6 +108,54 @@ describe("evaluateGate", () => {
     expect(ghost?.excludedReason).toContain("not found on this machine")
   })
 
+  function writePolicy(dir: string, body: Record<string, unknown>) {
+    const root = path.join(dir, ".grist", "team", "actor_policy")
+    fs.mkdirSync(root, { recursive: true })
+    fs.writeFileSync(path.join(root, "actor-policy.json"), JSON.stringify(body))
+  }
+
+  test("team policy: a denied actor is excluded with the policy reason, and the record carries it", async () => {
+    const dir = tempDir()
+    const stub = writeStub(dir, "fake-codex")
+    writeDefinition(dir, "codex-actor", actorFile("codex", "subscription_sunk", stub))
+    writePolicy(dir, { version: 1, deny: ["codex-actor"] })
+    const evaluation = await evaluateGate({ directory: dir, message: "do a thing" })
+    expect(evaluation?.decision.chosen).toBe(NATIVE_ACTOR)
+    const denied = evaluation?.decision.candidates.find((candidate) => candidate.name === "codex-actor")
+    expect(denied?.eligible).toBe(false)
+    expect(denied?.excludedReason).toContain("denied by team policy")
+    const decisions = listGateDecisions(dir)
+    expect(decisions).toHaveLength(1)
+    expect(decisions[0]?.reason).toContain("denied by team policy")
+  })
+
+  test("team policy: recorded metered spend at the cap closes metered actors, not subscription actors", async () => {
+    const dir = tempDir()
+    const stub = writeStub(dir, "fake-cli")
+    writeDefinition(dir, "metered-actor", actorFile("claude_code", "metered_api", stub))
+    writeDefinition(dir, "codex-actor", actorFile("codex", "subscription_sunk", stub))
+    writePolicy(dir, { version: 1, deny: [], metered_cap_usd: 5 })
+    const store = createFileStore({ cwd: dir })
+    await store.remember({
+      content: "Verified change: actor metered-actor edited a.ts. Check passed when Grist re-ran it after the run.",
+      container: containerForDirectory(dir),
+      outcome: "tests_passed",
+      metadata: {
+        kind: "verified_change",
+        actor: "metered-actor",
+        grade: "verified",
+        signature: "a.ts|check",
+        cost_class: "metered_api",
+        cost_usd: "5",
+      },
+    })
+    const evaluation = await evaluateGate({ directory: dir, message: "do a thing" })
+    const metered = evaluation?.decision.candidates.find((candidate) => candidate.name === "metered-actor")
+    expect(metered?.eligible).toBe(false)
+    expect(metered?.excludedReason).toContain("caps metered spend")
+    expect(evaluation?.decision.chosen).toBe("codex-actor")
+  })
+
   test("required capabilities the cheap actor lacks route to the capable one", async () => {
     const dir = tempDir()
     const stub = writeStub(dir, "fake-cli")

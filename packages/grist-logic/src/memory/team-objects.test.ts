@@ -4,6 +4,7 @@ import os from "node:os"
 import path from "node:path"
 import type { InviteConfig } from "../invite-config.js"
 import {
+  buildActorPolicyObject,
   buildAgentDefinitionObject,
   buildArtifactObject,
   buildBotObject,
@@ -1475,5 +1476,64 @@ describe("branching (S-FS4e)", () => {
     const pull2 = await pullTeamObjects(cwd, v2.deps)
     expect(pull2.pulled).toBe(0)
     expect(fs.readFileSync(file, "utf-8")).toContain("alt: skip the queue check.")
+  })
+})
+
+describe("actor policy objects (S-UNI5)", () => {
+  function policy(overrides?: Partial<TeamObjectWire>): TeamObjectWire {
+    return {
+      id: "pol_1",
+      kind: "actor_policy",
+      container: "repo-x",
+      name: "actor-policy",
+      body: JSON.stringify({ version: 1, deny: ["fixer"], metered_cap_usd: 5 }),
+      metadata: {},
+      supersedes: null,
+      ...overrides,
+    }
+  }
+
+  test("buildActorPolicyObject takes the canonical name and keeps the body verbatim", () => {
+    const built = buildActorPolicyObject({
+      content: JSON.stringify({ deny: ["fixer"] }),
+      container: "repo-x",
+      id: "pol_9",
+    })
+    expect(built.kind).toBe("actor_policy")
+    expect(built.name).toBe("actor-policy")
+    expect(built.body).toBe(JSON.stringify({ deny: ["fixer"] }))
+    expect(built.supersedes).toBeNull()
+  })
+
+  test("validateTeamObject mirrors the gateway's policy admission", () => {
+    expect(validateTeamObject(policy())).toBeUndefined()
+    expect(validateTeamObject(policy({ name: "other-policy" }))).toBe("invalid_policy_name")
+    expect(validateTeamObject(policy({ body: "not json" }))).toBe("invalid_schema")
+    expect(validateTeamObject(policy({ body: JSON.stringify({ deny: ["fixer", "fixer"] }) }))).toBe("invalid_schema")
+    expect(validateTeamObject(policy({ body: JSON.stringify({ metered_cap_usd: -1 }) }))).toBe("invalid_schema")
+    expect(validateTeamObject(policy({ body: "x".repeat(32 * 1024 + 1) }))).toBe("oversize")
+  })
+
+  test("a pulled policy materializes as JSON under the team mirror", async () => {
+    const cwd = tempRepo()
+    await setTeamMemoryEnabled(cwd, true)
+    const gw = stubGateway({
+      heads: [
+        served({
+          id: "pol_1",
+          kind: "actor_policy",
+          name: "actor-policy",
+          body: JSON.stringify({ version: 1, deny: ["fixer"] }),
+          seq: 1,
+        }),
+      ],
+      nextSeq: 1,
+    })
+    const pull = await pullTeamObjects(cwd, gw.deps)
+    expect(pull.pulled).toBe(1)
+    const file = path.join(cwd, ".grist", "team", "actor_policy", "actor-policy.json")
+    expect(JSON.parse(fs.readFileSync(file, "utf-8"))).toEqual({ version: 1, deny: ["fixer"] })
+    const state = await loadTeamSyncState(cwd)
+    expect(state.objects.manifest[teamObjectChainKey("actor_policy", "repo-x", "actor-policy")]).toBeDefined()
   })
 })

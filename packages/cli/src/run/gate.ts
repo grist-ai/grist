@@ -1,18 +1,22 @@
 import fs from "node:fs"
 import path from "node:path"
 import {
+  actorPolicyDenial,
   containerForDirectory,
   createMemoryStore,
   decideActor,
   detectActorClis,
   estimateTaskTokens,
   listAttested,
+  loadActorPolicy,
   loadTeamSyncState,
+  meteredSpendFromOutcomes,
   NATIVE_ACTOR,
   recordGateDecision,
   trackRecordFromOutcomes,
   type ActorCliDetection,
   type ActorGateDecision,
+  type ActorPolicyGateInput,
   type ActorTrackRecord,
   type GateCandidate,
   type GateDecisionRecord,
@@ -148,11 +152,38 @@ export async function evaluateGate(input: {
     trackRecords[candidate.name] = trackRecordFromOutcomes({ records: containerRecords, attested, actor: candidate.name })
   }
 
+  // Team policy (S-UNI5): the container's actor policy enters the
+  // gate as hard filters — per-name denials for every registration,
+  // and the metered cap judged against the spend the graded
+  // outcomes have actually recorded. No policy in the mirror means
+  // no filter: governance is opt-in per container.
+  const loadedPolicy = await loadActorPolicy(input.directory).catch(() => undefined)
+  let policy: ActorPolicyGateInput | undefined
+  if (loadedPolicy) {
+    const denied = new Map<string, string>()
+    for (const registration of registrations) {
+      const denial = actorPolicyDenial(loadedPolicy.policy, registration.name)
+      if (denial) denied.set(registration.name, denial)
+    }
+    const capUsd = loadedPolicy.policy.metered_cap_usd
+    policy = {
+      denied,
+      ...(capUsd !== undefined
+        ? {
+            meteredCap: {
+              capUsd,
+              recordedUsd: meteredSpendFromOutcomes({ records, attested, container }).spendUsd,
+            },
+          }
+        : {}),
+    }
+  }
   const decision = decideActor({
     candidates,
     trackRecords,
     requiredCapabilities: input.requiredCapabilities ?? [],
     taskTokens: estimateTaskTokens(input.message),
+    ...(policy ? { policy } : {}),
   })
   const record = recordGateDecision(input.directory, {
     source: "auto",
