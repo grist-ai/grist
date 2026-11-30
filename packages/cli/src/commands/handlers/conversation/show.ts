@@ -1,6 +1,7 @@
 import type { GristConversationView } from "@opencode/client"
 import { Effect } from "effect"
 import { EOL } from "node:os"
+import { getConversationPin } from "@grist-ai/logic"
 import { Commands } from "../../commands"
 import { Runtime } from "../../../framework/runtime"
 import { conversationClient, currentLocation, reportError } from "./shared"
@@ -13,7 +14,13 @@ const handler = Effect.fn("cli.conversation.show")(function* (
     try: (signal) => client.grist.conversation.show({ ...currentLocation, id: input.id }, { signal }),
     catch: (cause) => cause,
   })
-  const output = (input.format === "json" ? JSON.stringify(view, null, 2) : formatView(view)) + EOL
+  // The conversation's Gate v2 actor pin is local project state
+  // (S-UNI3); it is shown alongside the server's view when one is set.
+  const pinnedActor = getConversationPin(process.cwd(), input.id)
+  const output =
+    (input.format === "json"
+      ? JSON.stringify(pinnedActor ? { ...view, pinnedActor } : view, null, 2)
+      : formatView(view, pinnedActor)) + EOL
   process.stdout.write(output)
 })
 
@@ -21,9 +28,10 @@ export default Runtime.handler(Commands.commands.conversation.commands.show, (in
   handler(input).pipe(Effect.catch(reportError)),
 )
 
-function formatView(view: GristConversationView) {
+function formatView(view: GristConversationView, pinnedActor?: string) {
   const lines = [
     `${view.conversation.id}\t${view.conversation.status}\t${view.conversation.title.replace(/[\r\n\t]/g, " ")}`,
+    ...(pinnedActor ? [`Pinned actor:\t${pinnedActor}`] : []),
     "",
     "Sessions:",
     ...(view.conversation.sessionIDs.length === 0

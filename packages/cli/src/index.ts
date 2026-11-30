@@ -110,10 +110,12 @@ const Handlers = Runtime.handlers(Commands, {
   conversation: {
     list: () => import("./commands/handlers/conversation/list"),
     show: () => import("./commands/handlers/conversation/show"),
+    pin: () => import("./commands/handlers/conversation/pin"),
   },
   actors: {
     detect: () => import("./commands/handlers/actors/detect"),
     list: () => import("./commands/handlers/actors/list"),
+    decisions: () => import("./commands/handlers/actors/decisions"),
   },
   doctor: () => import("./commands/handlers/doctor"),
   stats: () => import("./commands/handlers/stats"),
