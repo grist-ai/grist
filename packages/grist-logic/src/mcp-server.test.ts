@@ -11,6 +11,8 @@ import {
   MCP_PROTOCOL_VERSION,
   type McpSkillProvider,
 } from "./mcp-server.js"
+import { MCP_TOOL_DEFINITIONS, type McpToolProvider } from "./mcp-tools.js"
+import { MCP_TOOL_NAMES, type McpCaller } from "./mcp-tokens.js"
 import { pullTeamObjects, type TeamObjectDeps } from "./memory/team-objects.js"
 import { loadTeamSyncState, setTeamMemoryEnabled } from "./memory/team-sync.js"
 
@@ -216,6 +218,103 @@ describe("MCP streamable HTTP transport", () => {
     const malformed = await post(server, "{oops")
     expect(malformed.status).toBe(400)
     expect(((await malformed.json()) as { error: { code: number } }).error.code).toBe(-32700)
+  })
+})
+
+describe("MCP tools surface and caller scoping (S-MCPG2)", () => {
+  function fakeTools(): McpToolProvider & { calls: { caller: McpCaller; name: string }[] } {
+    const calls: { caller: McpCaller; name: string }[] = []
+    return {
+      calls,
+      listTools(caller) {
+        if (caller.kind === "refused") return []
+        const all = MCP_TOOL_DEFINITIONS
+        return caller.kind === "token" ? all.filter((tool) => caller.scope.tools.includes(tool.name)) : all
+      },
+      async callTool(caller, name) {
+        calls.push({ caller, name })
+        if (caller.kind === "refused") {
+          return { content: [{ type: "text" as const, text: JSON.stringify({ error: caller.reason }) }], isError: true }
+        }
+        return { content: [{ type: "text" as const, text: JSON.stringify({ ok: true, tool: name }) }] }
+      },
+    }
+  }
+
+  test("initialize declares tools only when a tool provider is attached; tools/list and tools/call dispatch", async () => {
+    const tools = fakeTools()
+    const client = scriptedClient(createMcpServer(fakeProvider(), { tools }))
+    const init = (await client.initialize()) as { result: { capabilities: Record<string, unknown> } }
+    expect(init.result.capabilities).toEqual({ resources: {}, prompts: {}, tools: {} })
+    const list = (await client.request("tools/list")) as { result: { tools: { name: string; inputSchema: unknown }[] } }
+    expect(list.result.tools.map((tool) => tool.name)).toEqual([...MCP_TOOL_NAMES])
+    expect(list.result.tools[0]!.inputSchema).toBeDefined()
+    const call = (await client.request("tools/call", { name: "memory_recall", arguments: { query: "x" } })) as {
+      result: { content: { text: string }[] }
+    }
+    expect(JSON.parse(call.result.content[0]!.text)).toEqual({ ok: true, tool: "memory_recall" })
+    const unnamed = (await client.request("tools/call", { arguments: {} })) as { error: { code: number } }
+    expect(unnamed.error.code).toBe(-32602)
+  })
+
+  test("a token caller sees only its container's skills and only its scoped tools", async () => {
+    const tools = fakeTools()
+    const caller: McpCaller = {
+      kind: "token",
+      tokenId: "tok_1",
+      scope: { container: "repo-x", tools: ["memory_recall"] },
+    }
+    const client = scriptedClient(createMcpServer(fakeProvider(), { tools, caller }))
+    await client.initialize()
+    const resources = (await client.request("resources/list")) as { result: { resources: { uri: string }[] } }
+    expect(resources.result.resources.map((resource) => resource.uri)).toEqual(["grist://skills/repo-x/deploy-check"])
+    const prompts = (await client.request("prompts/list")) as { result: { prompts: { name: string }[] } }
+    expect(prompts.result.prompts.map((prompt) => prompt.name)).toEqual(["deploy-check"])
+    const outside = (await client.request("resources/read", { uri: "grist://skills/other-repo/deploy-check" })) as {
+      error: { code: number }
+    }
+    expect(outside.error.code).toBe(-32002)
+    const list = (await client.request("tools/list")) as { result: { tools: { name: string }[] } }
+    expect(list.result.tools.map((tool) => tool.name)).toEqual(["memory_recall"])
+    await client.request("tools/call", { name: "memory_recall", arguments: { query: "x" } })
+    expect(tools.calls[0]!.caller).toEqual(caller)
+  })
+
+  test("HTTP authentication: a refused caller gets 401 before any method; a token caller is threaded per request", async () => {
+    const tools = fakeTools()
+    const server = createMcpServer(fakeProvider(), { tools })
+    const authenticate = (request: Request): McpCaller | undefined => {
+      const header = request.headers.get("authorization")
+      if (!header) return { kind: "local" }
+      if (header === "Bearer good") {
+        return { kind: "token", tokenId: "tok_1", scope: { container: "repo-x", tools: ["memory_recall"] } }
+      }
+      return { kind: "refused", reason: "run token expired" }
+    }
+    const refused = await handleMcpHttpRequest(
+      server,
+      new Request("http://127.0.0.1:8931/mcp", {
+        method: "POST",
+        headers: { "Content-Type": "application/json", Authorization: "Bearer stale" },
+        body: JSON.stringify({ jsonrpc: "2.0", id: 3, method: "initialize", params: {} }),
+      }),
+      { authenticate },
+    )
+    expect(refused.status).toBe(401)
+    expect(((await refused.json()) as { error: { code: number; message: string } }).error.message).toBe("run token expired")
+
+    const ok = await handleMcpHttpRequest(
+      server,
+      new Request("http://127.0.0.1:8931/mcp", {
+        method: "POST",
+        headers: { "Content-Type": "application/json", Authorization: "Bearer good" },
+        body: JSON.stringify({ jsonrpc: "2.0", id: 4, method: "tools/list" }),
+      }),
+      { authenticate },
+    )
+    expect(ok.status).toBe(200)
+    const payload = (await ok.json()) as { result: { tools: { name: string }[] } }
+    expect(payload.result.tools.map((tool) => tool.name)).toEqual(["memory_recall"])
   })
 })
 
