@@ -178,20 +178,19 @@ Earlier improvements:
 
 ## The ladder
 
-Four cost-tiered rungs. The gate picks per task — never pin one with `-m`
+Four cost-tiered rungs. The gate picks per task: never pin one with `-m`
 unless you're deliberately testing.
 
-| Rung | Model | Input / 1M | Output / 1M |
-| --- | --- | --- | --- |
-| `cheapest` | `deepseek/deepseek-v4.1-flash` | $0.14 | $0.42 |
-| `medium` | `moonshotai/kimi-k3` | $3.00 | $15.00 |
-| `frontier` | `openai/gpt-6-sol` | $2.00 | $10.00 |
-| `premium` | `anthropic/claude-opus-5.5` | $4.00 | $20.00 |
+| Rung | What it runs |
+| --- | --- |
+| `cheapest` | High-volume, well-understood work: boilerplate, simple edits, extraction |
+| `medium` | Everyday multi-file work that needs real reasoning |
+| `frontier` | Hard problems: tricky debugging, architecture, long-horizon tasks |
+| `premium` | The top tier, reserved for the hardest work the gate can throw at it |
 
-Prices snapshotted from OpenRouter and checked into
-[`packages/grist-gateway/src/model-prices.ts`](packages/grist-gateway/src/model-prices.ts).
-Upstream model identities never ship in the client — the client speaks rung
-names only; the gateway resolves them.
+Which model sits behind each rung is a gateway-side detail, and it changes
+as models improve. The client only ever speaks rung names; the gateway
+resolves them, and inference bills to your own provider key at zero markup.
 
 ## Benchmarks
 
