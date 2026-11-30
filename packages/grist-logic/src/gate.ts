@@ -20,21 +20,29 @@ import type { MemoryRecord } from "./memory/types.js"
  * Scoring is a deterministic lexicographic ranking over hard
  * eligibility filters, in this order:
  *
- * 1. Eligibility (hard): the actor can actually run here (a runner
+ * 1. Team policy (hard, S-UNI5): the container's actor policy can
+ *    deny a registration outright, and a container at or over its
+ *    metered spend cap makes its metered actors ineligible. Policy
+ *    is judged before availability: a denied actor is ineligible
+ *    no matter what this machine could run, and the decision
+ *    record carries the policy's own reason. The native actor is
+ *    not a registration and is never policy-excluded: it is the
+ *    fallback that keeps a fully restricted container working.
+ * 2. Eligibility (hard): the actor can actually run here (a runner
  *    exists for its driver and its CLI is detected on this machine),
  *    it declares every capability tag the task requires, and the
  *    task fits inside a context limit the registration declares.
- * 2. Usage-limit demotion: an actor whose latest verified outcome
+ * 3. Usage-limit demotion: an actor whose latest verified outcome
  *    is a usage-limit failure ranks below every undemoted actor.
  *    Quota is otherwise UNKNOWN for every actor: no provider
  *    exposes one to this gate, so no number is ever invented.
- * 3. Verified track record in this repo, from S-UNI2 graded
+ * 4. Verified track record in this repo, from S-UNI2 graded
  *    outcomes: verified successes minus verified failures.
  *    Attested reports are weak evidence and appear only as a later
  *    tiebreak, so they can never outweigh a verified difference.
- * 4. Cost class at the margin: local_free, then subscription_sunk,
+ * 5. Cost class at the margin: local_free, then subscription_sunk,
  *    then metered_api.
- * 5. Attested count (weak tiebreak), then the native actor on an
+ * 6. Attested count (weak tiebreak), then the native actor on an
  *    exact tie (it is the default), then name, so the same inputs
  *    always produce the same pick and the same reasons.
  */
@@ -130,11 +138,30 @@ export function estimateTaskTokens(text: string): number {
   return estimateMemoryTokens(text)
 }
 
+/**
+ * Team policy as the gate consumes it (S-UNI5): the container
+ * policy's per-name refusals, precomputed by the caller from the
+ * policy object, plus the metered cap state. The gate itself holds
+ * no policy document — it judges the facts it is handed, like
+ * availability and track records.
+ */
+export type ActorPolicyGateInput = {
+  /** Registration name → the policy's refusal sentence for it. */
+  denied: ReadonlyMap<string, string>
+  /** The container's metered cap and the spend recorded against it
+   * from graded outcomes, when the policy sets a cap. */
+  meteredCap?: { capUsd: number; recordedUsd: number }
+}
+
 export type CandidateScore = {
   name: string
   eligible: boolean
   /** Why the candidate cannot be picked, when ineligible. */
   excludedReason?: string
+  /** Excluded by team policy denial (S-UNI5). */
+  policyDenied?: boolean
+  /** Excluded because the container is at its metered cap (S-UNI5). */
+  capExcluded?: boolean
   /** Usage-limit demotion is active for this candidate. */
   demoted: boolean
   verifiedNet: number
@@ -167,11 +194,36 @@ function scoreCandidate(input: {
   record: ActorTrackRecord
   required: readonly string[]
   taskTokens?: number
+  policy?: ActorPolicyGateInput
 }): CandidateScore {
   const { candidate, record } = input
   const detail: string[] = []
   let excludedReason: string | undefined
-  if (!candidate.available) {
+  let policyDenied = false
+  let capExcluded = false
+  // Team policy first (S-UNI5): a denied registration is ineligible
+  // regardless of this machine, and a container at its metered cap
+  // closes its metered actors. The native actor is not a
+  // registration: policy never excludes the fallback.
+  const denial = !candidate.native ? input.policy?.denied.get(candidate.name) : undefined
+  if (denial) {
+    excludedReason = denial
+    policyDenied = true
+  }
+  const cap = input.policy?.meteredCap
+  if (
+    !excludedReason &&
+    !candidate.native &&
+    candidate.costClass === "metered_api" &&
+    cap &&
+    cap.recordedUsd >= cap.capUsd
+  ) {
+    excludedReason =
+      `team policy caps metered spend for this container at $${cap.capUsd} ` +
+      `and $${cap.recordedUsd} is already recorded from graded outcomes`
+    capExcluded = true
+  }
+  if (!excludedReason && !candidate.available) {
     excludedReason = candidate.unavailableReason ?? "not available on this machine"
   }
   if (!excludedReason && !candidate.native) {
@@ -191,6 +243,11 @@ function scoreCandidate(input: {
       ? "native actor: always available, capable of any task"
       : `${candidate.driver} actor, ${COST_PHRASE[candidate.costClass]}`,
   )
+  if (cap && !candidate.native) {
+    detail.push(
+      `team policy: metered cap $${cap.capUsd} for this container, $${cap.recordedUsd} recorded from graded outcomes`,
+    )
+  }
   if (excludedReason) detail.push(`excluded: ${excludedReason}`)
   detail.push(
     `verified record in this repo: ${record.verifiedSuccesses} passed, ${record.verifiedFailures} failed` +
@@ -204,6 +261,8 @@ function scoreCandidate(input: {
     name: candidate.name,
     eligible: excludedReason === undefined,
     ...(excludedReason ? { excludedReason } : {}),
+    ...(policyDenied ? { policyDenied } : {}),
+    ...(capExcluded ? { capExcluded } : {}),
     demoted: record.usageLimitAt !== undefined,
     verifiedNet: record.verifiedSuccesses - record.verifiedFailures,
     attested: record.attested,
@@ -268,6 +327,18 @@ function reasonLine(input: {
       )
     }
   }
+  const denied = excluded.filter((score) => score.policyDenied)
+  if (denied.length > 0) {
+    parts.push(
+      `${denied.map(displayName).join(", ")} ${denied.length === 1 ? "is" : "are"} denied by team policy for this container`,
+    )
+  }
+  const capped = excluded.filter((score) => score.capExcluded)
+  if (capped.length > 0) {
+    parts.push(
+      `${capped.map(displayName).join(", ")} ${capped.length === 1 ? "is" : "are"} closed by the container's metered spend cap`,
+    )
+  }
   // Never cross a cost boundary silently: when the winner bills per
   // use and no cheaper-class actor was capable, the line says so.
   if (winner.costClass === "metered_api" && winner.name !== NATIVE_ACTOR) {
@@ -301,10 +372,18 @@ export function decideActor(input: {
   trackRecords: Readonly<Record<string, ActorTrackRecord>>
   requiredCapabilities?: readonly string[]
   taskTokens?: number
+  /** Team policy for the container (S-UNI5), when one is in force. */
+  policy?: ActorPolicyGateInput
 }): ActorGateDecision {
   const required = input.requiredCapabilities ?? []
   const scores = input.candidates.map((candidate) =>
-    scoreCandidate({ candidate, record: input.trackRecords[candidate.name] ?? EMPTY_TRACK_RECORD, required, taskTokens: input.taskTokens }),
+    scoreCandidate({
+      candidate,
+      record: input.trackRecords[candidate.name] ?? EMPTY_TRACK_RECORD,
+      required,
+      taskTokens: input.taskTokens,
+      ...(input.policy ? { policy: input.policy } : {}),
+    }),
   )
   const eligible = scores.filter((score) => score.eligible).toSorted(compareScores)
   const winner = eligible[0]

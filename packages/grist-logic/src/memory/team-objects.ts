@@ -68,6 +68,7 @@ const BODY_CAPS: Record<TeamObjectKind, number> = {
   // authored documents — the cap matches the gateway's.
   code_map: 256 * 1024,
   bot: 32 * 1024,
+  actor_policy: 32 * 1024,
 }
 /** Slug rule, mirrored from the gateway's admission (TEAM_OBJECT_NAME). */
 const OBJECT_NAME = /^[a-z0-9][a-z0-9._-]{0,63}$/
@@ -138,6 +139,10 @@ export function teamObjectPath(
   const root = rootForContainer(cwd, object.container, ownContainer)
   if (object.kind === "skill") return path.join(root, "skill", object.name, "SKILL.md")
   if (object.kind === "agent_definition") return path.join(root, "agent_definition", `${object.name}.md`)
+  // Actor policy (S-UNI5) materializes verbatim as JSON: it is
+  // governance data the enforcing clients read from the mirror,
+  // like an artifact — no loader scans it, the policy reader does.
+  if (object.kind === "actor_policy") return path.join(root, "actor_policy", `${object.name}.json`)
   return path.join(root, "artifact", object.name)
 }
 
@@ -477,6 +482,44 @@ function workflowDefinitionValid(body: string): boolean {
   return true
 }
 
+/**
+ * Mirror of the gateway's actor policy parser (grist-gateway
+ * `actor-policy.ts`, universal interface spec §9): a JSON document
+ * with a deny list, an optional allowlist, and an optional metered
+ * cap — names are registration (object) names, capped in count, no
+ * duplicates. Kept deliberately in step with the gateway; the
+ * gateway remains the authority at push time (who may change a
+ * policy is its check, against team roles and container grants).
+ */
+function actorPolicyDefinitionValid(body: string): boolean {
+  let parsed: unknown
+  try {
+    parsed = JSON.parse(body)
+  } catch {
+    return false
+  }
+  const definition = recordValue(parsed)
+  if (!definition) return false
+  if (definition.version !== undefined && definition.version !== 1) return false
+  const nameList = (value: unknown): boolean => {
+    if (!Array.isArray(value) || value.length > 64) return false
+    const seen = new Set<string>()
+    for (const name of value) {
+      if (typeof name !== "string" || !OBJECT_NAME.test(name)) return false
+      if (seen.has(name)) return false
+      seen.add(name)
+    }
+    return true
+  }
+  if (definition.deny !== undefined && !nameList(definition.deny)) return false
+  if (definition.allow !== undefined && !nameList(definition.allow)) return false
+  if (definition.metered_cap_usd !== undefined) {
+    const cap = definition.metered_cap_usd
+    if (typeof cap !== "number" || !Number.isFinite(cap) || cap < 0 || cap > 1_000_000) return false
+  }
+  return true
+}
+
 export function validateTeamObject(object: TeamObjectWire): string | undefined {
   if (
     object.kind !== "skill" &&
@@ -485,7 +528,8 @@ export function validateTeamObject(object: TeamObjectWire): string | undefined {
     object.kind !== "listener" &&
     object.kind !== "workflow" &&
     object.kind !== "code_map" &&
-    object.kind !== "bot"
+    object.kind !== "bot" &&
+    object.kind !== "actor_policy"
   ) {
     return "invalid_kind"
   }
@@ -583,6 +627,13 @@ export function validateTeamObject(object: TeamObjectWire): string | undefined {
     // envelope-vs-ceiling and enabling policy are the gateway's
     // checks, not this side's.
     return botDefinitionValid(object.body) ? undefined : "invalid_schema"
+  }
+  if (object.kind === "actor_policy") {
+    // The policy is the body, verbatim (UNI spec §9) — one canonical
+    // chain per container, so the name is fixed; shape by the mirror
+    // parser above. Who may change it is the gateway's check.
+    if (object.name !== "actor-policy") return "invalid_policy_name"
+    return actorPolicyDefinitionValid(object.body) ? undefined : "invalid_schema"
   }
   const tools = object.metadata.tools
   if (tools !== undefined) {
@@ -786,6 +837,33 @@ export function buildArtifactObject(input: {
     name: input.name,
     body: input.content,
     metadata,
+    supersedes: input.supersedes ?? null,
+  }
+}
+
+/**
+ * Build an actor policy object from a local policy file (UNI spec
+ * §9, S-UNI5): the body is the JSON document verbatim — like a bot's
+ * definition, there is no frontmatter format to parse — and the
+ * object takes the canonical policy name regardless of the file's
+ * name, because the kind admits exactly one chain per container.
+ * Whether the definition is valid is validateTeamObject's call (and
+ * the gateway's again at push, where the author's role and grants
+ * are checked); this builder only shapes the wire row.
+ */
+export function buildActorPolicyObject(input: {
+  content: string
+  container: string
+  id: string
+  supersedes?: string | null
+}): TeamObjectWire {
+  return {
+    id: input.id,
+    kind: "actor_policy",
+    container: input.container,
+    name: "actor-policy",
+    body: input.content,
+    metadata: {},
     supersedes: input.supersedes ?? null,
   }
 }
@@ -1320,7 +1398,10 @@ export async function pullTeamObjects(cwd: string, deps?: TeamObjectDeps): Promi
         !!wire &&
         typeof wire.id === "string" &&
         typeof wire.body === "string" &&
-        (wire.kind === "skill" || wire.kind === "agent_definition" || wire.kind === "artifact") &&
+        (wire.kind === "skill" ||
+          wire.kind === "agent_definition" ||
+          wire.kind === "artifact" ||
+          wire.kind === "actor_policy") &&
         (!wire.status || wire.status === "active"),
     )
     const byChain = new Map<string, PulledObjectWire[]>()
