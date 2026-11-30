@@ -65,6 +65,10 @@ const Handlers = Runtime.handlers(Commands, {
     logout: () => import("./commands/handlers/mcp/logout"),
     serve: () => import("./commands/handlers/mcp/serve"),
     skills: () => import("./commands/handlers/mcp/skills"),
+    upstream: {
+      list: () => import("./commands/handlers/mcp/upstream-list"),
+      ack: () => import("./commands/handlers/mcp/upstream-ack"),
+    },
     token: {
       mint: () => import("./commands/handlers/mcp/token-mint"),
       list: () => import("./commands/handlers/mcp/token-list"),

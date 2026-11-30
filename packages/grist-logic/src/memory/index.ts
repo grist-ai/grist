@@ -122,6 +122,7 @@ export {
   buildCodeMapObject,
   buildBotObject,
   buildListenerObject,
+  buildMcpServerObject,
   buildSkillObject,
   buildWorkflowObject,
   codeMapSnapshotStale,

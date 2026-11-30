@@ -9,6 +9,7 @@ import {
   buildCodeMapObject,
   buildBotObject,
   buildListenerObject,
+  buildMcpServerObject,
   buildSkillObject,
   buildWorkflowObject,
   CODE_MAP_OBJECT_NAME,
@@ -47,11 +48,25 @@ function graphGeneratorVersion(content: string): string {
 }
 
 /** Which JSON definition kind a `.json` file carries, by its shape. */
-function sniffJsonDefinitionKind(content: string): "listener" | "workflow" | "bot" | "actor_policy" {
+function sniffJsonDefinitionKind(
+  content: string,
+): "listener" | "workflow" | "bot" | "actor_policy" | "mcp_server" {
   try {
     const parsed: unknown = JSON.parse(content)
     if (!parsed || typeof parsed !== "object" || Array.isArray(parsed)) return "workflow"
     const record = parsed as Record<string, unknown>
+    // An MCP server registration (MCP spec §4.5) is the one carrying
+    // a transport: a stdio command or a remote URL the endpoint
+    // brokers. No other JSON kind has the field.
+    if (
+      record.transport &&
+      typeof record.transport === "object" &&
+      !Array.isArray(record.transport) &&
+      ((record.transport as Record<string, unknown>).type === "stdio" ||
+        (record.transport as Record<string, unknown>).type === "remote")
+    ) {
+      return "mcp_server"
+    }
     // An actor policy (UNI spec §9) is the one carrying governance
     // lists or a metered cap — and none of the fields that make a
     // document a bot, a listener or a workflow.
@@ -198,7 +213,9 @@ export default Runtime.handler(Commands.commands["team-objects"].commands.publis
                 ? buildBotObject({ ...shared, content, fallbackName })
                 : kind === "actor_policy"
                   ? buildActorPolicyObject({ ...shared, content })
-                  : buildAgentDefinitionObject({ ...shared, content, fallbackName, branch })
+                  : kind === "mcp_server"
+                    ? buildMcpServerObject({ ...shared, content, fallbackName })
+                    : buildAgentDefinitionObject({ ...shared, content, fallbackName, branch })
 
     // Wire the supersedes the queue will use (the line's last known
     // head; for a first branch publish, the main head it forks from)
