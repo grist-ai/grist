@@ -4,7 +4,7 @@
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1">
 <title>Grist — a complete coding-agent harness</title>
-<meta name="description" content="Grist is a complete coding-agent harness with verified memory: every fix proven by passing tests is stored and recalled — by your agent and your whole team's — so no one retries a failed approach. Sandboxed runs, conversations, and listeners, billed to your own provider key.">
+<meta name="description" content="Grist is a complete coding-agent harness with verified memory: every fix proven by passing tests is stored and recalled, by your agent and your whole team's, so no one retries a failed approach. It also drives the coding agents you already use, grades their work, and serves its skills and memory over MCP, billed to your own provider key.">
 <link rel="icon" href="/favicon.svg" type="image/svg+xml">
 <link rel="apple-touch-icon" href="/apple-touch-icon.png">
 <link rel="preconnect" href="https://fonts.googleapis.com">
@@ -80,7 +80,7 @@
   </div>
 </section>
 </div>
-<div class="strip" aria-hidden="true"><span>Verified memory</span><i>&middot;</i><span>Team memory</span><i>&middot;</i><span>Sandboxed runs</span><i>&middot;</i><span>Listeners</span><i>&middot;</i><span>Open beta</span></div>
+<div class="strip" aria-hidden="true"><span>Verified memory</span><i>&middot;</i><span>Team memory</span><i>&middot;</i><span>External actors</span><i>&middot;</i><span>MCP gateway</span><i>&middot;</i><span>Sandboxed runs</span><i>&middot;</i><span>Listeners</span><i>&middot;</i><span>Open beta</span></div>
 <div class="stats"><div class="wrap stats-in">
   <div class="stat"><b>4</b><span>cost-tiered rungs, cheapest first</span></div>
   <div class="stat"><b>0%</b><span>markup on your provider key</span></div>
@@ -328,6 +328,71 @@
     </article>
   </div>
 </section>
+<section id="actors">
+  <div class="sec-head reveal">
+    <p class="kicker">[ universal interface ]</p>
+    <h2>Bring your own agent. Grist grades the work.</h2>
+    <p class="lede">You do not have to switch tools to get the learning. Grist sits under the coding agents you already use, drives them in the same conversations, and checks every result itself.</p>
+  </div>
+  <div class="concepts">
+    <article class="concept reveal">
+      <div class="viz" aria-hidden="true">
+        <div class="row"><span class="rung-chip">Claude Code</span><span class="note">registered actor</span><span class="cost">local CLI</span></div>
+        <div class="row"><span class="rung-chip">Codex</span><span class="note">registered actor</span><span class="cost">local CLI</span></div>
+        <div class="row"><span class="rung-chip">OpenCode</span><span class="note">registered actor</span><span class="cost">local CLI</span></div>
+        <div class="row"><span class="rung-chip">Hermes &middot; OpenClaw</span><span class="note">registered actors</span><span class="cost">local CLI</span></div>
+      </div>
+      <h3>Actors you already use</h3>
+      <p>An external agent registers as an agent definition, with its driver, capabilities, and cost class declared. Grist runs it on your machine, records the run in the same conversation as any native run, and attributes every item to the actor that produced it. Grist&rsquo;s own loop stays available as the default actor.</p>
+      <p class="mono" style="font-size:13px;color:var(--muted)">grist actors detect &middot; grist run --actor &lt;name&gt;</p>
+      <a class="more" href="/docs/actors">Read more &rarr;</a>
+    </article>
+    <article class="concept reveal">
+      <div class="viz" aria-hidden="true">
+        <div class="row"><span class="kind ok">verified</span><span class="note">Grist re-ran the checks over a real diff</span></div>
+        <div class="row"><span class="kind">attested</span><span class="note">the agent reported it; stored separately</span></div>
+        <div class="row"><span class="kind bad">failed</span><span class="note">recorded at full strength; never retried</span></div>
+      </div>
+      <h3>Graded outcomes, portable context</h3>
+      <p>No actor grades its own homework. A run is verified only when Grist re-runs the repo&rsquo;s checks and they pass over an actual change; anything less is attested, and attested work is never served as verified memory. When work switches actors, a handoff packet travels with it: the goal, the decisions, the artifacts, the code map, the recalled memory, and the failed approaches to avoid. The gate now routes between actors as well as rungs, by eligibility, verified track record, then cost class, and team actor policy can deny an actor or cap metered spend.</p>
+      <p class="mono" style="font-size:13px;color:var(--muted)">grist actors decisions &middot; grist conversation pin</p>
+      <a class="more" href="/docs/actors">Read more &rarr;</a>
+    </article>
+  </div>
+</section>
+<section id="mcp">
+  <div class="sec-head reveal">
+    <p class="kicker">[ mcp gateway ]</p>
+    <h2>Skills and memory, served over MCP.</h2>
+    <p class="lede">Any MCP client can draw on the team&rsquo;s skills and verified memory through Grist, without getting the run of the place. Access is scoped, graded, and audited the same way runs are.</p>
+  </div>
+  <div class="concepts">
+    <article class="concept reveal">
+      <div class="viz" aria-hidden="true">
+        <div class="row"><span class="rung-chip">skills</span><span class="note">pinned versions, access-filtered</span></div>
+        <div class="row"><span class="rung-chip">memory_recall</span><span class="note">verified lessons only</span></div>
+        <div class="row"><span class="rung-chip">outcome_propose</span><span class="note">graded by Grist, never self-certified</span></div>
+        <div class="row"><span class="rung-chip">inbox_park</span><span class="note">cross-boundary calls wait for a human</span></div>
+      </div>
+      <h3>One endpoint, two homes</h3>
+      <p><span class="mono">grist mcp serve</span> runs a local endpoint on your machine; the same surface is hosted by the gateway as a team endpoint. Both serve skills at the versions your repo has pinned, verified memory recall, failed approaches, the code map, and filesystem reads, all filtered by the caller&rsquo;s access: a skill the caller cannot see is absent from the listing, not just unreadable. An external agent can propose an outcome, but the grade is Grist&rsquo;s to give.</p>
+      <p class="mono" style="font-size:13px;color:var(--muted)">grist mcp serve &middot; grist mcp skills</p>
+      <a class="more" href="/docs/mcp">Read more &rarr;</a>
+    </article>
+    <article class="concept reveal">
+      <div class="viz" aria-hidden="true">
+        <div class="row"><span class="note">run token</span><span class="cost">one container &middot; one run &middot; dead at run end</span></div>
+        <div class="row"><span class="note">upstream registration</span><span class="cost">credential names only, never values</span></div>
+        <div class="row"><span class="note">tool description changed</span><span class="cost">paused until a human acknowledges</span></div>
+        <div class="row"><span class="note">cross-boundary call</span><span class="cost">parked in the inbox, not executed</span></div>
+      </div>
+      <h3>Run tokens and brokered upstreams</h3>
+      <p>Hosted and external callers authenticate with run-scoped tokens, not standing keys: one container, one conversation, one run, and the token dies when the run ends. Upstream MCP servers register once as team objects holding credential names only; their tools are served namespaced beside Grist&rsquo;s own. A tool nobody classified is treated as the most restrictive class its description implies, and if a tool&rsquo;s description ever changes, its calls pause until a human acknowledges the change.</p>
+      <p class="mono" style="font-size:13px;color:var(--muted)">grist mcp token mint &middot; grist mcp upstream ack</p>
+      <a class="more" href="/docs/mcp">Read more &rarr;</a>
+    </article>
+  </div>
+</section>
 <section id="local">
   <div class="sec-head reveal">
     <p class="kicker">[ local ]</p>
@@ -415,6 +480,7 @@
     <details><summary>How is this different from a plain agent CLI?</summary><p>A plain CLI spends the same on every task and forgets everything between sessions. Grist prices each task, remembers what was verified, navigates by a code map, and delegates to specialists &mdash; the harness is the product.</p></details>
     <details><summary>Can my team use it?</summary><p>Yes. Create a team, add people by their <span class="mono">gu_</span> user ID, and verified memory and shared skills start flowing to everyone&rsquo;s agent &mdash; the owner&rsquo;s provider key serves the team, and spend stays metered per member. The enterprise deployment runs the same harness in your own VPC. See the enterprise docs.</p></details>
     <details><summary>How sandboxed is a sandboxed run?</summary><p>On Linux, fully: namespaces isolate the filesystem and network, credential directories are masked, egress is allowlist-only through a filtering proxy, and the environment is scrubbed. On macOS the network and limits rules are coarser, and the environment&rsquo;s policy summary discloses that. On Windows sandboxing isn&rsquo;t available yet &mdash; a sandbox environment refuses to run rather than run unjailed.</p></details>
+    <details><summary>I already use another coding agent. Does Grist replace it?</summary><p>No. Register it as an actor and Grist drives it from the same conversations, grades its outcomes against your repo&rsquo;s checks, and shares the verified memory and failed approaches with every other actor. The agents are replaceable; the learning stays with Grist. Any MCP client can also draw on Grist&rsquo;s skills and verified memory directly, under a run-scoped token.</p></details>
     <details><summary>Can an agent start runs on its own?</summary><p>Only through a listener a human enabled, inside a hard spend envelope a human set. Listeners fire from signed webhooks, run on machines that opted in, and execute as the listener&rsquo;s creator. Anything over the envelope is refused mechanically and audited &mdash; there is no silent overspend.</p></details>
   </div>
 </section>
@@ -429,7 +495,7 @@
 </main>
 <footer><div class="wrap foot">
   <nav><b>product</b><a href="#concepts">Concepts</a><a href="/docs">Docs</a><a href="/download/grist-desktop-mac-arm64.dmg">Download for macOS</a><a href="https://github.com/grist-ai/grist">GitHub</a></nav>
-  <nav><b>docs</b><a href="/docs/quickstart">Quickstart</a><a href="/docs/gate">The Jev gate</a><a href="/docs/memory">Verified memory</a><a href="/docs/cli">CLI reference</a></nav>
+  <nav><b>docs</b><a href="/docs/quickstart">Quickstart</a><a href="/docs/gate">The Jev gate</a><a href="/docs/memory">Verified memory</a><a href="/docs/actors">Actors</a><a href="/docs/mcp">MCP gateway</a><a href="/docs/cli">CLI reference</a></nav>
   <nav><b>legal</b><a href="/privacy">Privacy Policy</a><a href="/terms">Terms of Use</a><a href="/acceptable-use">Acceptable Use Policy</a><a href="/cookies">Cookie Policy</a></nav>
   <p class="fine">Grist is free for personal and noncommercial use. Inference runs on your own provider key. Questions: <a href="mailto:admin@gristcode.tech">admin@gristcode.tech</a> &middot; &copy; <span id="year">2026</span> Grist</p>
 </div></footer>

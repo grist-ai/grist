@@ -46,12 +46,14 @@
     <a href="/docs/memory">Verified memory</a>
     <a href="/docs/dreaming">Dreaming & calibration</a>
     <a href="/docs/codemap">Code map</a>
+    <a href="/docs/actors">Actors</a>
     <b>[ guides ]</b>
     <a href="/docs/gateway">Gateway & keys</a>
     <a href="/docs/cli">CLI reference</a>
     <a href="/docs/desktop">Desktop</a>
     <a href="/docs/enterprise">Enterprise</a>
     <a href="/docs/skills">Skills</a>
+    <a href="/docs/mcp">MCP gateway</a>
     <b>[ more ]</b>
     <a href="/docs/releases" class="on">Release notes</a>
     <a href="/docs/faq">FAQ</a>
@@ -60,6 +62,16 @@
 <p class="kicker">[ docs &middot; more ]</p>
 <h1>Release notes</h1>
 <p class="lede">What shipped, release by release. The npm package (<code>grist-ai</code>) and the desktop app share a version number each release, so one number always names one build of the harness.</p>
+<h2>0.1.27 &mdash; November 2026</h2>
+<p>The harness becomes a layer under the agents you already use, and the team layer grows up:</p>
+<ul>
+  <li><strong>Universal interface: actors.</strong> Claude Code, Codex, OpenCode, Hermes, and OpenClaw register as agent definitions and run in the same conversations. Grist grades every outcome itself (verified, attested, or failed), hands a context packet over when work switches actors, and routes between actors with Gate v2. Team actor policy can deny an actor and cap metered spend.</li>
+  <li><strong>MCP gateway.</strong> <code>grist mcp serve</code> and the team endpoint serve skills, verified memory recall, failed approaches, the code map, and outcome proposals over MCP, under run-scoped tokens. Upstream MCP servers are brokered with credential names only, conservative classification, and a pause when a tool&rsquo;s description changes.</li>
+  <li><strong>Team memory and the governed filesystem.</strong> Verified fixes sync team-wide with attribution. The agent filesystem gains per-container access control, a full audit export, shared code maps, and version branching for skills, definitions, and artifacts.</li>
+  <li><strong>Workflows, listeners, and bots.</strong> Team objects that start work: chained workflows, webhook listeners inside hard spend envelopes, and bots bound to standing instructions.</li>
+  <li><strong>Conversations and the approvals inbox.</strong> Work is a thread of sessions; cross-boundary actions park for a human decision and expire closed.</li>
+  <li><strong>Checkpoints, parallel attempts, compression.</strong> Hash-verified environment restore, <code>grist run --attempts</code> where only the verified attempt lands, and content-aware context compression.</li>
+</ul>
 <h2>0.1.19 &mdash; October 2026</h2>
 <p>The desktop becomes a place to supervise work, not just start it:</p>
 <ul>
@@ -79,7 +91,7 @@
   <li><strong>Desktop threads sidebar.</strong> Threads grouped by project, with status and cost at a glance.</li>
 </ul>
 <div class="callout"><p>Upgrade with <code>grist upgrade</code>, or reinstall from npm: <code>npm install -g grist-ai</code>. The desktop app updates from its own release channel.</p></div>
-    <nav class="pager"><a href="/docs/skills">&larr; Skills</a><a href="/docs/faq">FAQ &rarr;</a></nav>
+    <nav class="pager"><a href="/docs/mcp">&larr; MCP gateway</a><a href="/docs/faq">FAQ &rarr;</a></nav>
   </main>
 </div>
 <footer><div class="wrap foot">

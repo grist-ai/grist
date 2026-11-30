@@ -1,0 +1,122 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>The MCP gateway — Grist docs</title>
+<link rel="icon" href="/favicon.svg" type="image/svg+xml">
+<link rel="apple-touch-icon" href="/apple-touch-icon.png">
+<link rel="preconnect" href="https://fonts.googleapis.com">
+<link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
+<link href="https://fonts.googleapis.com/css2?family=Inter:wght@400;520;560;650;680&display=swap" rel="stylesheet">
+<link rel="stylesheet" href="/site.css">
+</head>
+<body>
+<header class="nav"><div class="wrap nav-in">
+<a class="mark" href="/" aria-label="Grist">
+        <svg class="wordmark" xmlns="http://www.w3.org/2000/svg" viewBox="0 0 156 42" fill="none" aria-hidden="true">
+          <g fill="currentColor">
+            <path d="M0 6H24V12H6V30H24V36H0V6ZM18 18H24V24H12V18H18Z" />
+            <path d="M36 6H54V12H42V18H54V24H48V18H42V36H36V6ZM48 24H54V36H48V24Z" />
+            <path d="M66 6H72V36H66V6Z" />
+            <path d="M84 6H108V12H90V18H108V36H84V30H102V24H84V6Z" />
+            <path d="M120 6H156V12H141V36H135V12H120V6Z" />
+          </g>
+        </svg>
+      </a>
+<nav class="nav-links">
+  <a href="/#concepts">Concepts</a>
+  <a href="/docs">Docs</a>
+  <a href="https://github.com/grist-ai/grist">GitHub</a><a class="star-chip" href="https://github.com/grist-ai/grist" aria-label="Star Grist on GitHub"><svg viewBox="0 0 16 16" aria-hidden="true"><path d="M8 1.5l2.05 4.15 4.58.67-3.31 3.23.78 4.56L8 12.02l-4.1 2.09.78-4.56L1.37 6.32l4.58-.67L8 1.5z"/></svg><span data-gh-stars>star</span></a>
+  <a class="btn ghost" href="/login">Sign in</a>
+  <a class="btn accent" href="/#get-started">Get started</a>
+</nav>
+</div></header>
+<div class="wrap docs-layout">
+    <aside class="docs-side">
+    <a href="/docs">Docs home</a>
+    <b>[ start ]</b>
+    <a href="/docs/quickstart">Quickstart</a>
+    <b>[ concepts ]</b>
+    <a href="/docs/concepts">Concepts overview</a>
+    <a href="/docs/gate">The Jev gate</a>
+    <a href="/docs/ladder">The ladder</a>
+    <a href="/docs/specialists">Specialists</a>
+    <a href="/docs/solpi">SoL-Pi</a>
+    <a href="/docs/memory">Verified memory</a>
+    <a href="/docs/dreaming">Dreaming & calibration</a>
+    <a href="/docs/codemap">Code map</a>
+    <a href="/docs/actors">Actors</a>
+    <b>[ guides ]</b>
+    <a href="/docs/gateway">Gateway & keys</a>
+    <a href="/docs/cli">CLI reference</a>
+    <a href="/docs/desktop">Desktop</a>
+    <a href="/docs/enterprise">Enterprise</a>
+    <a href="/docs/skills">Skills</a>
+    <a href="/docs/mcp" class="on">MCP gateway</a>
+    <b>[ more ]</b>
+    <a href="/docs/releases">Release notes</a>
+    <a href="/docs/faq">FAQ</a>
+    </aside>
+  <main class="prose">
+<p class="kicker">[ docs &middot; guides ]</p>
+<h1>The MCP gateway</h1>
+<p class="lede">Grist serves its skills and its verified memory over MCP (Model Context Protocol), so any MCP client can draw on what the team has proven, under the same rules that govern Grist&rsquo;s own runs. There are two endpoints with one surface: a local one on your machine, and a team endpoint hosted on the gateway.</p>
+<h2>The two endpoints</h2>
+<pre><code>grist mcp serve                          # local endpoint, stdio
+grist mcp serve --transport http --port 8931   # local endpoint, streamable HTTP on loopback
+claude mcp add grist-skills -- grist mcp serve # the wiring it prints for a local client</code></pre>
+<p>The local endpoint serves this machine&rsquo;s team sync state. The team endpoint (<code>POST /v1/mcp</code> on the gateway) serves the same surface from gateway state, for hosted agents and other machines. The local endpoint treats the machine&rsquo;s owner as the caller; the team endpoint has no anonymous caller at all. State is re-read per request on both.</p>
+<h2>What is served</h2>
+<table>
+  <tr><th>Surface</th><th>What the caller gets</th></tr>
+  <tr><td>Skills (resources &amp; prompts)</td><td>The team&rsquo;s skills at the versions the caller&rsquo;s repo has pinned (branch label included), filtered by the caller&rsquo;s access. A skill the caller may not see is absent from the listing, not just unreadable.</td></tr>
+  <tr><td><code>memory_recall</code></td><td>Verified memory only. Attested material is never served here, and failed checks are not lessons.</td></tr>
+  <tr><td><code>failed_approaches</code></td><td>The recorded dead ends, with the evidence and the run that proved them, so a caller does not repeat them.</td></tr>
+  <tr><td><code>code_map_get</code></td><td>The shared code map snapshot, with its commit and a staleness judgement against the current HEAD.</td></tr>
+  <tr><td><code>filesystem_read</code></td><td>Team filesystem objects, access-filtered the same way: concealed objects read as plain &ldquo;not found&rdquo;.</td></tr>
+  <tr><td><code>outcome_propose</code></td><td>A proposal, not a write. Grist grades it through the same outcome machinery as an actor run (see <a href="/docs/actors">Actors</a>). No argument a caller can pass writes a verified lesson directly.</td></tr>
+  <tr><td><code>inbox_park</code></td><td>Parks a cross-boundary action in the approvals inbox for a human decision. Anything outside the fixed boundary list (send, deploy, spend, write outside the environment) is refused as out of scope, and with no gateway configured the call fails closed: the action has not been taken.</td></tr>
+</table>
+<h2>Run-scoped tokens</h2>
+<p>A standing account key is a person&rsquo;s credential. An agent run gets something narrower: a run-scoped token.</p>
+<pre><code>grist mcp token mint              # shown exactly once; only its hash is stored
+grist mcp token list
+grist mcp token end &lt;id&gt;
+grist mcp token mint --gateway    # mint at the team endpoint, for a hosted run</code></pre>
+<ul>
+  <li><strong>Scope:</strong> one container, one conversation, one run, and the six tools or a subset of them. A token can only narrow what its owner could see, never widen it: other containers read as empty, and skills listings shrink to the token&rsquo;s container.</li>
+  <li><strong>Lifetime:</strong> 60 minutes by default, or the end of the run, whichever comes first. The actor run spine mints at run start and ends the token when the process finishes.</li>
+  <li><strong>Enforcement:</strong> the token is re-verified on every request, on HTTP and stdio alike. An expired, ended, or malformed token is refused before any method runs, including mid-session.</li>
+</ul>
+<p>One honest limit: Grist does not inject the token into a spawned agent&rsquo;s own MCP configuration, because that configuration belongs to the agent&rsquo;s setup. For an MCP-only agent, minting a token with the commands above is the operator&rsquo;s step.</p>
+<h2>Brokered upstream servers</h2>
+<p>Other MCP servers join the same surface by registering once as a team filesystem object of kind <code>mcp_server</code>:</p>
+<pre><code>grist team-objects publish search-server.json --kind mcp_server
+grist mcp upstream list
+grist mcp upstream ack &lt;server&gt; &lt;tool&gt;   # resume a paused tool (below)</code></pre>
+<ul>
+  <li><strong>Names, never values.</strong> A registration declares credential environment variable <em>names</em> only. A registration carrying an actual secret value is rejected at publish. Values are resolved on the machine doing the brokering, at call time, and never stored in the gateway or the object store. The team endpoint brokers remote servers only; it never spawns local processes.</li>
+  <li><strong>Namespaced tools.</strong> Upstream tools are served beside Grist&rsquo;s own as <code>&lt;server&gt;__&lt;tool&gt;</code>, with audit rows in the same shape.</li>
+  <li><strong>Conservative classification.</strong> A tool&rsquo;s effects class comes from its registration when declared. Undeclared tools are classified from their name and description, worst plausible reading first: money words mean spend, release words mean deploy, message words mean send, and no signal at all means write. Undeclared tools are marked as undeclared in listings.</li>
+  <li><strong>Cross-boundary calls park.</strong> A brokered call whose class crosses a boundary (write outside the environment, send, deploy, spend) parks in the inbox instead of executing, for token callers and local callers alike: the local endpoint cannot tell an attended call from an unattended one, so it does not guess.</li>
+  <li><strong>Description changes pause the tool.</strong> Tool descriptions are prompt surface, so Grist hashes what it first saw. If a description changes, that tool stays listed with a paused note, its calls refuse, and the change shows in the dashboard. A human resumes it with <code>grist mcp upstream ack</code>, which re-baselines the description and writes an audit row. There is deliberately no dashboard acknowledge button: the state being acknowledged lives on the brokering machine, so the action does too.</li>
+  <li><strong>Policy can deny.</strong> Team actor policy can deny a named server, a named tool, or a whole effects class per container. A denied tool is not listed for that container&rsquo;s callers and is refused on a direct call.</li>
+</ul>
+<h2>Grading at the team endpoint</h2>
+<p>The gateway holds no checkout and runs no tests on a hosted caller&rsquo;s machine, so a hosted <code>outcome_propose</code> lands exactly two ways: a reported failure is recorded at full strength as a failed approach, and a reported success lands <strong>attested</strong>, in a store of its own, no matter what grade the caller claims. Verified lessons reach team memory only through the harness&rsquo;s own push path, where Grist did the checking itself.</p>
+<h2>Audit</h2>
+<p>Every call writes exactly one audit row: the caller (local owner or token id), the actor and run where known, the tool and server, the effects class, a hash of the arguments with a redacted summary of their shape, the status, and the duration. Argument bodies are never stored. Token mints and ends are audited too.</p>
+<div class="callout"><p>The dashboard&rsquo;s MCP view shows the registered servers and their description state, the connected clients and live tokens, and the call audit. See <a href="/docs/actors">Actors</a> for the runs these tokens usually belong to, and <a href="/docs/skills">Skills</a> for how skills are authored.</p></div>
+    <nav class="pager"><a href="/docs/skills">&larr; Skills</a><a href="/docs/releases">Release notes &rarr;</a></nav>
+  </main>
+</div>
+<footer><div class="wrap foot">
+  <nav><b>product</b><a href="/#concepts">Concepts</a><a href="/docs">Docs</a><a href="/download/grist-desktop-mac-arm64.dmg">Download for macOS</a><a href="https://github.com/grist-ai/grist">GitHub</a></nav>
+  <nav><b>docs</b><a href="/docs/quickstart">Quickstart</a><a href="/docs/gate">The Jev gate</a><a href="/docs/memory">Verified memory</a><a href="/docs/cli">CLI reference</a></nav>
+  <nav><b>legal</b><a href="/privacy">Privacy Policy</a><a href="/terms">Terms of Use</a><a href="/acceptable-use">Acceptable Use Policy</a><a href="/cookies">Cookie Policy</a></nav>
+  <p class="fine">Grist is free for personal and noncommercial use. Inference runs on your own provider key. Questions: <a href="mailto:admin@gristcode.tech">admin@gristcode.tech</a></p>
+</div></footer>
+<script src="/site.js" defer></script>
+</body>
+</html>
