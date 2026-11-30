@@ -698,6 +698,38 @@ const Root = Spec.make(typeof OPENCODE_CLI_NAME === "string" ? OPENCODE_CLI_NAME
           description: "Remove stored OAuth credentials for an MCP server",
           params: { name: Argument.String("name").pipe(Argument.withDescription("Name of the MCP server")) },
         }),
+        Spec.make("serve", {
+          description:
+            "Serve this project's team skills over MCP from the local endpoint (S-MCPG1): the skills in the local team sync state, at the versions materialization serves, RBAC-filtered by that state. Stdio for local CLI agents, or streamable HTTP on loopback for local apps",
+          params: {
+            transport: Flag.Literals("transport", ["stdio", "http"]).pipe(
+              Flag.withDescription("Transport to serve: stdio (default) or streamable HTTP on 127.0.0.1"),
+              Flag.withDefault("stdio"),
+            ),
+            port: Flag.Int("port").pipe(
+              Flag.withDescription("Loopback port for the http transport"),
+              Flag.withDefault(8931),
+            ),
+          },
+        }),
+        Spec.make("skills", {
+          description:
+            "Load team skills from a local MCP endpoint (the grist mcp serve endpoint): list what it serves, or read one skill in full",
+          params: {
+            url: Flag.String("url").pipe(
+              Flag.withDescription("Endpoint URL"),
+              Flag.withDefault("http://127.0.0.1:8931/mcp"),
+            ),
+            read: Flag.String("read").pipe(
+              Flag.withDescription("Skill name to read in full instead of listing"),
+              Flag.optional,
+            ),
+            format: Flag.Literals("format", ["default", "json"]).pipe(
+              Flag.withDescription("Output format"),
+              Flag.withDefault("default"),
+            ),
+          },
+        }),
       ],
     }),
     Spec.make("plugin", {
