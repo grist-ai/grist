@@ -61,7 +61,7 @@ describe("actorAvailability", () => {
   }
 
   test("a driver with no runner is unavailable by name", () => {
-    const availability = actorAvailability({ ...base, adapter: { ...base.adapter, driver: "opencode" } })
+    const availability = actorAvailability({ ...base, adapter: { ...base.adapter, driver: "cursor" } })
     expect(availability.available).toBe(false)
     expect(availability.reason).toContain("no run adapter yet")
   })

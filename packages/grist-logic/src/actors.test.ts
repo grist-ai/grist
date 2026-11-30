@@ -10,8 +10,14 @@ import {
   parseAgentAdapter,
   parseClaudeResult,
   parseCodexEvents,
+  parseHermesEvents,
+  parseOpenclawResult,
+  parseOpencodeEvents,
   runClaudeActor,
   runCodexActor,
+  runHermesActor,
+  runOpenclawActor,
+  runOpencodeActor,
   type AgentAdapter,
 } from "./actors.js"
 
@@ -408,6 +414,485 @@ describe("runCodexActor", () => {
     setTimeout(() => controller.abort(), 100)
     const run = await pending
     expect(run.status).toBe("interrupted")
+  })
+})
+
+const OPENCODE_SUCCESS_STREAM = [
+  JSON.stringify({ type: "step_start", timestamp: 1, sessionID: "ses_123", part: { type: "step-start" } }),
+  JSON.stringify({ type: "text", timestamp: 2, sessionID: "ses_123", part: { type: "text", text: "Working on it." } }),
+  JSON.stringify({
+    type: "step_finish",
+    timestamp: 3,
+    sessionID: "ses_123",
+    part: {
+      type: "step-finish",
+      reason: "tool-calls",
+      tokens: { input: 100, output: 20, reasoning: 5, cache: { read: 10, write: 0 } },
+      cost: 0.25,
+    },
+  }),
+  JSON.stringify({ type: "text", timestamp: 4, sessionID: "ses_123", part: { type: "text", text: "All fixed." } }),
+  JSON.stringify({
+    type: "step_finish",
+    timestamp: 5,
+    sessionID: "ses_123",
+    part: {
+      type: "step-finish",
+      reason: "stop",
+      tokens: { input: 50, output: 30, reasoning: 0, cache: { read: 0, write: 0 } },
+      cost: 0.5,
+    },
+  }),
+].join("\n")
+
+const OPENCODE_ERROR_STREAM = [
+  JSON.stringify({ type: "step_start", timestamp: 1, sessionID: "ses_err", part: { type: "step-start" } }),
+  JSON.stringify({
+    type: "error",
+    timestamp: 2,
+    sessionID: "ses_err",
+    error: { name: "APIError", data: { message: "rate limit exceeded", statusCode: 429 } },
+  }),
+].join("\n")
+
+describe("parseOpencodeEvents", () => {
+  test("folds a recorded success stream: session id, last text part, summed usage and cost", () => {
+    expect(parseOpencodeEvents(OPENCODE_SUCCESS_STREAM)).toEqual({
+      text: "All fixed.",
+      externalSessionID: "ses_123",
+      isError: false,
+      costUSD: 0.75,
+      inputTokens: 150,
+      outputTokens: 50,
+    })
+  })
+
+  test("an error event reports the CLI's message from error.data", () => {
+    expect(parseOpencodeEvents(OPENCODE_ERROR_STREAM)).toEqual({
+      text: "",
+      externalSessionID: "ses_err",
+      isError: true,
+      error: "rate limit exceeded",
+    })
+  })
+
+  test("unknown events and malformed lines are skipped, never thrown", () => {
+    const stream = [
+      "not json at all",
+      JSON.stringify({ type: "tool_use", timestamp: 1, sessionID: "ses_x", part: { type: "tool", tool: "bash" } }),
+      '{"type":"text","part":',
+      JSON.stringify({ type: "text", timestamp: 2, sessionID: "ses_x", part: { type: "text", text: "answer" } }),
+    ].join("\n")
+    expect(parseOpencodeEvents(stream)).toEqual({ text: "answer", externalSessionID: "ses_x", isError: false })
+  })
+})
+
+describe("runOpencodeActor", () => {
+  const adapterFor = (command: string): AgentAdapter => ({ ...VALID, driver: "opencode", command })
+
+  test("a stub printing a recorded stream succeeds with its parsed fields", async () => {
+    const dir = stubDir({ stub: `#!/bin/sh\ncat <<'EOF'\n${OPENCODE_SUCCESS_STREAM}\nEOF\n` })
+    const run = await runOpencodeActor({ adapter: adapterFor(path.join(dir, "stub")), prompt: "fix", directory: dir })
+    expect(run).toEqual({
+      status: "succeeded",
+      text: "All fixed.",
+      externalSessionID: "ses_123",
+      costUSD: 0.75,
+      inputTokens: 150,
+      outputTokens: 50,
+    })
+  })
+
+  test("an error stream fails with the CLI's message even at exit zero", async () => {
+    const dir = stubDir({ stub: `#!/bin/sh\ncat <<'EOF'\n${OPENCODE_ERROR_STREAM}\nEOF\n` })
+    const run = await runOpencodeActor({ adapter: adapterFor(path.join(dir, "stub")), prompt: "fix", directory: dir })
+    expect(run.status).toBe("failed")
+    expect(run.error).toBe("rate limit exceeded")
+    expect(run.externalSessionID).toBe("ses_err")
+  })
+
+  test("a stub exiting non-zero with only stderr fails with that text", async () => {
+    const dir = stubDir({ stub: "#!/bin/sh\necho broke >&2\nexit 3\n" })
+    const run = await runOpencodeActor({ adapter: adapterFor(path.join(dir, "stub")), prompt: "fix", directory: dir })
+    expect(run.status).toBe("failed")
+    expect(run.text).toContain("broke")
+  })
+
+  test("a nonexistent command is unavailable and names the command", async () => {
+    const missing = path.join(os.tmpdir(), "grist-actors-no-such-binary")
+    const run = await runOpencodeActor({ adapter: adapterFor(missing), prompt: "fix", directory: os.tmpdir() })
+    expect(run.status).toBe("unavailable")
+    expect(run.error).toContain(missing)
+  })
+
+  test("aborting mid-run interrupts the child", async () => {
+    const dir = stubDir({ stub: "#!/bin/sh\nexec sleep 5\n" })
+    const controller = new AbortController()
+    const pending = runOpencodeActor({
+      adapter: adapterFor(path.join(dir, "stub")),
+      prompt: "fix",
+      directory: dir,
+      signal: controller.signal,
+    })
+    setTimeout(() => controller.abort(), 100)
+    const run = await pending
+    expect(run.status).toBe("interrupted")
+  })
+
+  test("instructions ride the inline-config agent channel: --agent plus OPENCODE_CONFIG_CONTENT", async () => {
+    const dir = stubDir({
+      "opencode-args": [
+        "#!/bin/sh",
+        'printf "%s\\n" "$@" > args.txt',
+        'printf "%s" "$OPENCODE_CONFIG_CONTENT" > env.txt',
+        `cat <<'EOF'\n${OPENCODE_SUCCESS_STREAM}\nEOF`,
+      ].join("\n"),
+    })
+    const run = await runOpencodeActor({
+      adapter: adapterFor(path.join(dir, "opencode-args")),
+      prompt: "the ask",
+      directory: dir,
+      instructions: "HANDOFF MARKER: do not retry the guess",
+    })
+    expect(run.status).toBe("succeeded")
+    const args = fs.readFileSync(path.join(dir, "args.txt"), "utf8")
+    expect(args).toContain("--agent")
+    expect(args).toContain("grist-handoff")
+    expect(args).toContain("the ask")
+    const config = JSON.parse(fs.readFileSync(path.join(dir, "env.txt"), "utf8")) as {
+      agent: Record<string, { prompt?: string; mode?: string }>
+    }
+    expect(config.agent["grist-handoff"]?.mode).toBe("primary")
+    expect(config.agent["grist-handoff"]?.prompt).toContain("HANDOFF MARKER: do not retry the guess")
+  })
+
+  test("a user's own inline config content is merged, not replaced", async () => {
+    const dir = stubDir({
+      "opencode-args": [
+        "#!/bin/sh",
+        'printf "%s" "$OPENCODE_CONFIG_CONTENT" > env.txt',
+        `cat <<'EOF'\n${OPENCODE_SUCCESS_STREAM}\nEOF`,
+      ].join("\n"),
+    })
+    const previous = process.env.OPENCODE_CONFIG_CONTENT
+    process.env.OPENCODE_CONFIG_CONTENT = JSON.stringify({ agent: { mine: { prompt: "keep me" } }, theme: "keep" })
+    try {
+      const run = await runOpencodeActor({
+        adapter: adapterFor(path.join(dir, "opencode-args")),
+        prompt: "the ask",
+        directory: dir,
+        instructions: "HANDOFF MARKER",
+      })
+      expect(run.status).toBe("succeeded")
+    } finally {
+      if (previous === undefined) delete process.env.OPENCODE_CONFIG_CONTENT
+      else process.env.OPENCODE_CONFIG_CONTENT = previous
+    }
+    const config = JSON.parse(fs.readFileSync(path.join(dir, "env.txt"), "utf8")) as {
+      agent: Record<string, { prompt?: string }>
+      theme?: string
+    }
+    expect(config.theme).toBe("keep")
+    expect(config.agent.mine?.prompt).toBe("keep me")
+    expect(config.agent["grist-handoff"]?.prompt).toBe("HANDOFF MARKER")
+  })
+})
+
+const HERMES_SUCCESS_STREAM = [
+  JSON.stringify({ type: "system", subtype: "init", model: "gpt-x", session_id: "hermes_sess_1", timestamp: 1 }),
+  JSON.stringify({ type: "text", text: "Working ", timestamp: 2 }),
+  JSON.stringify({ type: "text", text: "on it.", timestamp: 3 }),
+  JSON.stringify({ type: "tool_use", name: "terminal", timestamp: 4 }),
+  JSON.stringify({
+    type: "result",
+    session_id: "hermes_sess_1",
+    exit_code: 0,
+    text: "All fixed.",
+    tokens: { input: 900, output: 120, total: 1020, cache_read: 300, cache_write: 0 },
+    duration_ms: 4200,
+    timestamp: 5,
+  }),
+].join("\n")
+
+const HERMES_ERROR_STREAM = [
+  JSON.stringify({ type: "system", subtype: "init", model: "gpt-x", session_id: "hermes_sess_2", timestamp: 1 }),
+  JSON.stringify({
+    type: "result",
+    session_id: "hermes_sess_2",
+    exit_code: 1,
+    text: "",
+    error: "provider unavailable",
+    tokens: { input: 10, output: 0, total: 10, cache_read: 0, cache_write: 0 },
+    duration_ms: 900,
+    timestamp: 2,
+  }),
+].join("\n")
+
+describe("parseHermesEvents", () => {
+  test("folds a recorded success stream: the terminal result record is authoritative", () => {
+    expect(parseHermesEvents(HERMES_SUCCESS_STREAM)).toEqual({
+      text: "All fixed.",
+      externalSessionID: "hermes_sess_1",
+      isError: false,
+      inputTokens: 900,
+      outputTokens: 120,
+    })
+  })
+
+  test("a failed result record reports the CLI's error and keeps its tokens", () => {
+    expect(parseHermesEvents(HERMES_ERROR_STREAM)).toEqual({
+      text: "",
+      externalSessionID: "hermes_sess_2",
+      isError: true,
+      error: "provider unavailable",
+      inputTokens: 10,
+      outputTokens: 0,
+    })
+  })
+
+  test("an error carried as an object reports its message", () => {
+    const stream = JSON.stringify({
+      type: "result",
+      session_id: "hermes_sess_3",
+      exit_code: 1,
+      text: "",
+      error: { message: "usage limit reached for this account" },
+    })
+    expect(parseHermesEvents(stream).error).toBe("usage limit reached for this account")
+    expect(parseHermesEvents(stream).isError).toBe(true)
+  })
+
+  test("without a terminal record the text deltas fold into the reply", () => {
+    const stream = [
+      JSON.stringify({ type: "system", subtype: "init", session_id: "hermes_sess_4", timestamp: 1 }),
+      "not json at all",
+      JSON.stringify({ type: "text", text: "partial ", timestamp: 2 }),
+      JSON.stringify({ type: "text", text: "answer", timestamp: 3 }),
+    ].join("\n")
+    expect(parseHermesEvents(stream)).toEqual({
+      text: "partial answer",
+      externalSessionID: "hermes_sess_4",
+      isError: false,
+    })
+  })
+})
+
+describe("runHermesActor", () => {
+  const adapterFor = (command: string): AgentAdapter => ({ ...VALID, driver: "hermes", command })
+
+  test("a stub printing a recorded stream succeeds with its parsed fields and no invented cost", async () => {
+    const dir = stubDir({ stub: `#!/bin/sh\ncat <<'EOF'\n${HERMES_SUCCESS_STREAM}\nEOF\n` })
+    const run = await runHermesActor({ adapter: adapterFor(path.join(dir, "stub")), prompt: "fix", directory: dir })
+    expect(run).toEqual({
+      status: "succeeded",
+      text: "All fixed.",
+      externalSessionID: "hermes_sess_1",
+      inputTokens: 900,
+      outputTokens: 120,
+    })
+  })
+
+  test("a failed result record fails the run with the CLI's message", async () => {
+    const dir = stubDir({ stub: `#!/bin/sh\ncat <<'EOF'\n${HERMES_ERROR_STREAM}\nEOF\nexit 1\n` })
+    const run = await runHermesActor({ adapter: adapterFor(path.join(dir, "stub")), prompt: "fix", directory: dir })
+    expect(run.status).toBe("failed")
+    expect(run.error).toBe("provider unavailable")
+    expect(run.externalSessionID).toBe("hermes_sess_2")
+  })
+
+  test("a nonexistent command is unavailable and names the command", async () => {
+    const missing = path.join(os.tmpdir(), "grist-actors-no-such-binary")
+    const run = await runHermesActor({ adapter: adapterFor(missing), prompt: "fix", directory: os.tmpdir() })
+    expect(run.status).toBe("unavailable")
+    expect(run.error).toContain(missing)
+  })
+
+  test("aborting mid-run interrupts the child", async () => {
+    const dir = stubDir({ stub: "#!/bin/sh\nexec sleep 5\n" })
+    const controller = new AbortController()
+    const pending = runHermesActor({
+      adapter: adapterFor(path.join(dir, "stub")),
+      prompt: "fix",
+      directory: dir,
+      signal: controller.signal,
+    })
+    setTimeout(() => controller.abort(), 100)
+    const run = await pending
+    expect(run.status).toBe("interrupted")
+  })
+
+  test("instructions handed to the runner are prefixed to the query, never dropped", async () => {
+    const dir = stubDir({
+      "hermes-args": [
+        "#!/bin/sh",
+        'printf "%s\\n" "$@" > args.txt',
+        `cat <<'EOF'\n${HERMES_SUCCESS_STREAM}\nEOF`,
+      ].join("\n"),
+    })
+    const run = await runHermesActor({
+      adapter: adapterFor(path.join(dir, "hermes-args")),
+      prompt: "the ask",
+      directory: dir,
+      instructions: "HANDOFF MARKER: do not retry the guess",
+    })
+    expect(run.status).toBe("succeeded")
+    const args = fs.readFileSync(path.join(dir, "args.txt"), "utf8")
+    expect(args).toContain("chat")
+    expect(args).toContain("-q")
+    expect(args).toContain("stream-json")
+    expect(args).toContain("HANDOFF MARKER: do not retry the guess")
+    expect(args).toContain("the ask")
+  })
+})
+
+const OPENCLAW_OK_ENVELOPE = JSON.stringify({
+  ok: true,
+  status: "ok",
+  final: "All fixed.",
+  payloads: [{ text: "All fixed." }],
+  usage: { input: 800, output: 90, cacheRead: 100, cacheWrite: 0, totalTokens: 990 },
+  costUsd: 0.012,
+  model: "gpt-x",
+  provider: "openai",
+  sessionId: "claw-sess-1",
+})
+
+const OPENCLAW_ERROR_ENVELOPE = JSON.stringify({
+  ok: false,
+  status: "error",
+  final: "",
+  payloads: [{ text: "boom", isError: true }],
+  sessionId: "claw-sess-2",
+  error: { message: "model blew up", kind: "agent_error" },
+})
+
+describe("parseOpenclawResult", () => {
+  test("parses the exec envelope: final text, session id, usage and cost as reported", () => {
+    expect(parseOpenclawResult(OPENCLAW_OK_ENVELOPE)).toEqual({
+      text: "All fixed.",
+      externalSessionID: "claw-sess-1",
+      isError: false,
+      costUSD: 0.012,
+      inputTokens: 800,
+      outputTokens: 90,
+    })
+  })
+
+  test("an error envelope reports the CLI's message and no reply text", () => {
+    expect(parseOpenclawResult(OPENCLAW_ERROR_ENVELOPE)).toEqual({
+      text: "",
+      externalSessionID: "claw-sess-2",
+      isError: true,
+      error: "model blew up",
+    })
+  })
+
+  test("a timeout envelope is an error with the CLI's message", () => {
+    const envelope = JSON.stringify({
+      ok: false,
+      status: "timeout",
+      final: "",
+      payloads: [],
+      sessionId: "claw-sess-3",
+      error: { message: "Agent run timed out", kind: "timeout" },
+    })
+    const parsed = parseOpenclawResult(envelope)
+    expect(parsed.isError).toBe(true)
+    expect(parsed.error).toBe("Agent run timed out")
+  })
+
+  test("without a final, payloads project the way the CLI itself projects them", () => {
+    const envelope = JSON.stringify({
+      ok: true,
+      status: "ok",
+      payloads: [
+        { text: "thinking out loud", isReasoning: true },
+        { text: "part one" },
+        { text: "an aside", isCommentary: true },
+        { text: "part two" },
+      ],
+      sessionId: "",
+    })
+    const parsed = parseOpenclawResult(envelope)
+    expect(parsed.text).toBe("part one\npart two")
+    expect(parsed.externalSessionID).toBeUndefined()
+    expect(parsed.isError).toBe(false)
+  })
+
+  test("output that is not the envelope falls back to the plain text itself", () => {
+    expect(parseOpenclawResult("  plain answer\n")).toEqual({ text: "plain answer", isError: false })
+    expect(parseOpenclawResult('{"status":"ok"}')).toEqual({ text: '{"status":"ok"}', isError: false })
+  })
+})
+
+describe("runOpenclawActor", () => {
+  const adapterFor = (command: string): AgentAdapter => ({ ...VALID, driver: "openclaw", command })
+
+  test("a stub printing a recorded envelope succeeds with its parsed fields", async () => {
+    const dir = stubDir({ stub: `#!/bin/sh\necho '${OPENCLAW_OK_ENVELOPE}'\n` })
+    const run = await runOpenclawActor({ adapter: adapterFor(path.join(dir, "stub")), prompt: "fix", directory: dir })
+    expect(run).toEqual({
+      status: "succeeded",
+      text: "All fixed.",
+      externalSessionID: "claw-sess-1",
+      costUSD: 0.012,
+      inputTokens: 800,
+      outputTokens: 90,
+    })
+  })
+
+  test("an error envelope exiting non-zero fails with the CLI's message", async () => {
+    const dir = stubDir({ stub: `#!/bin/sh\necho '${OPENCLAW_ERROR_ENVELOPE}'\nexit 1\n` })
+    const run = await runOpenclawActor({ adapter: adapterFor(path.join(dir, "stub")), prompt: "fix", directory: dir })
+    expect(run.status).toBe("failed")
+    expect(run.error).toBe("model blew up")
+    expect(run.externalSessionID).toBe("claw-sess-2")
+  })
+
+  test("a nonexistent command is unavailable and names the command", async () => {
+    const missing = path.join(os.tmpdir(), "grist-actors-no-such-binary")
+    const run = await runOpenclawActor({ adapter: adapterFor(missing), prompt: "fix", directory: os.tmpdir() })
+    expect(run.status).toBe("unavailable")
+    expect(run.error).toContain(missing)
+  })
+
+  test("aborting mid-run interrupts the child", async () => {
+    const dir = stubDir({ stub: "#!/bin/sh\nexec sleep 5\n" })
+    const controller = new AbortController()
+    const pending = runOpenclawActor({
+      adapter: adapterFor(path.join(dir, "stub")),
+      prompt: "fix",
+      directory: dir,
+      signal: controller.signal,
+    })
+    setTimeout(() => controller.abort(), 100)
+    const run = await pending
+    expect(run.status).toBe("interrupted")
+  })
+
+  test("the invocation is the exec surface: agent exec with --cwd and --json", async () => {
+    const dir = stubDir({
+      "openclaw-args": [
+        "#!/bin/sh",
+        'printf "%s\\n" "$@" > args.txt',
+        `echo '${OPENCLAW_OK_ENVELOPE}'`,
+      ].join("\n"),
+    })
+    const run = await runOpenclawActor({
+      adapter: adapterFor(path.join(dir, "openclaw-args")),
+      prompt: "the ask",
+      directory: dir,
+      instructions: "HANDOFF MARKER: do not retry the guess",
+    })
+    expect(run.status).toBe("succeeded")
+    const args = fs.readFileSync(path.join(dir, "args.txt"), "utf8")
+    expect(args).toContain("agent")
+    expect(args).toContain("exec")
+    expect(args).toContain("--cwd")
+    expect(args).toContain(dir)
+    expect(args).toContain("--json")
+    expect(args).toContain("HANDOFF MARKER: do not retry the guess")
+    expect(args).toContain("the ask")
   })
 })
 

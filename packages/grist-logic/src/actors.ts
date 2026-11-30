@@ -251,9 +251,14 @@ function spawnActorProcess(input: {
   args: string[]
   directory: string
   signal?: AbortSignal
+  /** Extra environment for the child, merged over the parent's. Most runners need none; opencode's instruction channel is one. */
+  env?: Record<string, string>
 }): Promise<ActorProcessOutcome> {
   return new Promise<ActorProcessOutcome>((resolve) => {
-    const child = spawn(input.command, input.args, { cwd: input.directory })
+    const child = spawn(input.command, input.args, {
+      cwd: input.directory,
+      ...(input.env ? { env: { ...process.env, ...input.env } } : {}),
+    })
     const stdoutChunks: Buffer[] = []
     const stderrChunks: Buffer[] = []
     let settled = false
@@ -496,6 +501,502 @@ export async function runCodexActor(input: {
     status: "succeeded",
     text: parsed.text,
     ...(parsed.externalSessionID ? { externalSessionID: parsed.externalSessionID } : {}),
+    ...(parsed.inputTokens !== undefined ? { inputTokens: parsed.inputTokens } : {}),
+    ...(parsed.outputTokens !== undefined ? { outputTokens: parsed.outputTokens } : {}),
+  }
+}
+
+export type OpencodeResult = {
+  text: string
+  externalSessionID?: string
+  isError: boolean
+  error?: string
+  costUSD?: number
+  inputTokens?: number
+  outputTokens?: number
+}
+
+/**
+ * Parse the `opencode run --format json` event stream (JSONL, one
+ * event per line; the shape the CLI's own run command emits, read
+ * from its source at v1.19.6). The events that carry run facts:
+ *
+ * - Every event names the session in top-level `sessionID`.
+ * - `text` carries a completed text part in `part.text`. A turn can
+ *   report several (commentary, then the final answer); the last one
+ *   is the turn's answer, the same convention the Codex parser uses.
+ * - `step_finish` carries the step's `part.tokens` and `part.cost`;
+ *   usage and cost accumulate across steps, and both are figures the
+ *   CLI itself reports, so they are carried through as reported.
+ * - `error` carries the raw error object; its message lives at
+ *   `error.data.message` for API-shaped errors.
+ *
+ * Unknown event types and malformed lines are skipped, never thrown.
+ */
+export function parseOpencodeEvents(stdout: string): OpencodeResult {
+  const result: OpencodeResult = { text: "", isError: false }
+  let costUSD: number | undefined
+  let inputTokens: number | undefined
+  let outputTokens: number | undefined
+  for (const line of stdout.split("\n")) {
+    const trimmed = line.trim()
+    if (!trimmed) continue
+    let parsed: unknown
+    try {
+      parsed = JSON.parse(trimmed)
+    } catch {
+      continue
+    }
+    const event = recordValue(parsed)
+    if (!event) continue
+    if (typeof event.sessionID === "string" && event.sessionID.length > 0) {
+      result.externalSessionID = event.sessionID
+    }
+    if (event.type === "text") {
+      const part = recordValue(event.part)
+      if (typeof part?.text === "string" && part.text.length > 0) result.text = part.text
+      continue
+    }
+    if (event.type === "step_finish") {
+      const part = recordValue(event.part)
+      const tokens = recordValue(part?.tokens)
+      const input = tokens ? finiteNumber(tokens.input) : undefined
+      const output = tokens ? finiteNumber(tokens.output) : undefined
+      if (input !== undefined) inputTokens = (inputTokens ?? 0) + input
+      if (output !== undefined) outputTokens = (outputTokens ?? 0) + output
+      const cost = part ? finiteNumber(part.cost) : undefined
+      if (cost !== undefined) costUSD = (costUSD ?? 0) + cost
+      continue
+    }
+    if (event.type === "error") {
+      result.isError = true
+      const error = recordValue(event.error)
+      const data = recordValue(error?.data)
+      const message =
+        typeof data?.message === "string" && data.message.length > 0
+          ? data.message
+          : typeof error?.message === "string" && error.message.length > 0
+            ? error.message
+            : typeof error?.name === "string" && error.name.length > 0
+              ? error.name
+              : undefined
+      if (message) result.error = message
+      continue
+    }
+  }
+  return {
+    ...result,
+    ...(costUSD !== undefined ? { costUSD } : {}),
+    ...(inputTokens !== undefined ? { inputTokens } : {}),
+    ...(outputTokens !== undefined ? { outputTokens } : {}),
+  }
+}
+
+export type OpencodeActorRun = ActorRun
+
+/** The agent name the opencode instruction channel registers for one run. Deliberately Grist-specific so it cannot collide with a user's own agents by accident. */
+const OPENCODE_HANDOFF_AGENT = "grist-handoff"
+
+/**
+ * The opencode instruction channel (S-UNI2 §5.3): OpenCode accepts
+ * inline config content through OPENCODE_CONFIG_CONTENT, and an
+ * agent defined there carries its system prompt in `prompt` (the
+ * channel was verified against the installed CLI: `opencode debug
+ * config` resolves an agent defined this way with its prompt
+ * intact). The runner defines one primary agent named for Grist and
+ * selects it with `--agent`; the worktree is never written to. A
+ * config the user already supplied through the same variable is
+ * merged, not replaced: their keys stand, the Grist agent is added
+ * alongside. An unparseable existing value cannot be merged, so the
+ * run's content stands alone for that one child process.
+ */
+function opencodeHandoffConfigContent(instructions: string): string {
+  let base: Record<string, unknown> = {}
+  const existing = process.env.OPENCODE_CONFIG_CONTENT
+  if (existing) {
+    try {
+      base = recordValue(JSON.parse(existing)) ?? {}
+    } catch {
+      base = {}
+    }
+  }
+  const agents = recordValue(base.agent) ?? {}
+  return JSON.stringify({
+    ...base,
+    agent: {
+      ...agents,
+      [OPENCODE_HANDOFF_AGENT]: {
+        description: "Grist handoff brief for this run",
+        mode: "primary",
+        prompt: instructions,
+      },
+    },
+  })
+}
+
+/**
+ * The opencode adapter spine (UNI spec §5, local process transport):
+ * spawn `opencode run --format json`, fold its event stream into the
+ * shared run shape, and grade the exit honestly. No `--auto` flag:
+ * the run keeps the CLI's own permission posture (asks auto-reject
+ * in non-interactive mode), never an emulated one (§14). Process
+ * discipline is the shared one.
+ */
+export async function runOpencodeActor(input: {
+  adapter: AgentAdapter
+  prompt: string
+  directory: string
+  signal?: AbortSignal
+  /** The rendered handoff packet (S-UNI2), delivered through the inline-config agent channel described above. */
+  instructions?: string
+}): Promise<OpencodeActorRun> {
+  const command = input.adapter.command ?? "opencode"
+  if (input.signal?.aborted) {
+    return { status: "interrupted", text: "", error: "aborted before start" }
+  }
+  const outcome = await spawnActorProcess({
+    command,
+    args: [
+      "run",
+      "--format",
+      "json",
+      ...(input.instructions ? ["--agent", OPENCODE_HANDOFF_AGENT] : []),
+      input.prompt,
+    ],
+    directory: input.directory,
+    signal: input.signal,
+    ...(input.instructions ? { env: { OPENCODE_CONFIG_CONTENT: opencodeHandoffConfigContent(input.instructions) } } : {}),
+  })
+  if (outcome.aborted) {
+    return { status: "interrupted", text: outcome.stdout.trim(), error: "interrupted" }
+  }
+  if (outcome.spawnError) {
+    return { status: "unavailable", text: "", error: `${command}: ${outcome.spawnError.message}` }
+  }
+  const parsed = parseOpencodeEvents(outcome.stdout)
+  if (outcome.code !== 0 || parsed.isError) {
+    return {
+      status: "failed",
+      text: parsed.text ? parsed.text : outcome.stderr.trim().slice(-1000),
+      ...(parsed.externalSessionID ? { externalSessionID: parsed.externalSessionID } : {}),
+      ...(parsed.costUSD !== undefined ? { costUSD: parsed.costUSD } : {}),
+      ...(parsed.inputTokens !== undefined ? { inputTokens: parsed.inputTokens } : {}),
+      ...(parsed.outputTokens !== undefined ? { outputTokens: parsed.outputTokens } : {}),
+      error: parsed.error ?? `exit code ${outcome.code ?? "unknown"}`,
+    }
+  }
+  return {
+    status: "succeeded",
+    text: parsed.text,
+    ...(parsed.externalSessionID ? { externalSessionID: parsed.externalSessionID } : {}),
+    ...(parsed.costUSD !== undefined ? { costUSD: parsed.costUSD } : {}),
+    ...(parsed.inputTokens !== undefined ? { inputTokens: parsed.inputTokens } : {}),
+    ...(parsed.outputTokens !== undefined ? { outputTokens: parsed.outputTokens } : {}),
+  }
+}
+
+export type HermesResult = {
+  text: string
+  externalSessionID?: string
+  isError: boolean
+  error?: string
+  inputTokens?: number
+  outputTokens?: number
+}
+
+/**
+ * Parse the `hermes chat --format stream-json` event stream (JSONL,
+ * one event per line; the event table is the CLI's documented
+ * contract in its CLI Commands Reference). The events that carry run
+ * facts:
+ *
+ * - `system` with subtype `init` names the session in `session_id`.
+ * - `text` carries a streamed assistant text delta in `text`.
+ * - `result` is the terminal record, always emitted once a
+ *   conversation starts: `session_id`, the whole reply in `text`
+ *   (authoritative over the deltas), `tokens` (`input`, `output`),
+ *   `exit_code`, and `error` when the turn failed.
+ *
+ * The stream reports tokens but no cost, so cost stays absent rather
+ * than invented. Unknown event types and malformed lines are
+ * skipped, never thrown. Without a terminal record (the CLI died
+ * before the conversation started), the folded deltas are the text
+ * and the process exit code alone grades the run.
+ */
+export function parseHermesEvents(stdout: string): HermesResult {
+  const result: HermesResult = { text: "", isError: false }
+  let deltas = ""
+  for (const line of stdout.split("\n")) {
+    const trimmed = line.trim()
+    if (!trimmed) continue
+    let parsed: unknown
+    try {
+      parsed = JSON.parse(trimmed)
+    } catch {
+      continue
+    }
+    const event = recordValue(parsed)
+    if (!event) continue
+    if (event.type === "system") {
+      if (typeof event.session_id === "string" && event.session_id.length > 0) {
+        result.externalSessionID = event.session_id
+      }
+      continue
+    }
+    if (event.type === "text") {
+      if (typeof event.text === "string") deltas += event.text
+      continue
+    }
+    if (event.type === "result") {
+      if (typeof event.session_id === "string" && event.session_id.length > 0) {
+        result.externalSessionID = event.session_id
+      }
+      if (typeof event.text === "string") result.text = event.text
+      const tokens = recordValue(event.tokens)
+      const inputTokens = tokens ? finiteNumber(tokens.input) : undefined
+      const outputTokens = tokens ? finiteNumber(tokens.output) : undefined
+      if (inputTokens !== undefined) result.inputTokens = inputTokens
+      if (outputTokens !== undefined) result.outputTokens = outputTokens
+      if (typeof event.exit_code === "number" && event.exit_code !== 0) result.isError = true
+      const errorRecord = recordValue(event.error)
+      const message =
+        typeof event.error === "string" && event.error.length > 0
+          ? event.error
+          : typeof errorRecord?.message === "string" && errorRecord.message.length > 0
+            ? errorRecord.message
+            : undefined
+      if (message) {
+        result.isError = true
+        result.error = message
+      }
+      continue
+    }
+  }
+  if (!result.text && deltas) result.text = deltas
+  return result
+}
+
+export type HermesActorRun = ActorRun
+
+/**
+ * The hermes adapter spine (UNI spec §5, local process transport):
+ * spawn `hermes chat -q <prompt> --format stream-json` (non-TTY
+ * stdio makes the one-shot answer-and-exit behavior the documented
+ * default), fold its event stream into the shared run shape, and
+ * grade the exit honestly. Hermes has no instruction channel Grist
+ * can honestly use (its rules files are the user's own), so the
+ * handoff packet arrives through the prompt prefix (§5.3's last
+ * resort, recorded as such by the rendering ladder); should an
+ * instruction text ever be handed to this runner directly, it is
+ * prefixed the same way rather than dropped. Process discipline is
+ * the shared one.
+ */
+export async function runHermesActor(input: {
+  adapter: AgentAdapter
+  prompt: string
+  directory: string
+  signal?: AbortSignal
+  instructions?: string
+}): Promise<HermesActorRun> {
+  const command = input.adapter.command ?? "hermes"
+  if (input.signal?.aborted) {
+    return { status: "interrupted", text: "", error: "aborted before start" }
+  }
+  const prompt = input.instructions ? `${input.instructions}\n\n${input.prompt}` : input.prompt
+  const outcome = await spawnActorProcess({
+    command,
+    args: ["chat", "-q", prompt, "--format", "stream-json"],
+    directory: input.directory,
+    signal: input.signal,
+  })
+  if (outcome.aborted) {
+    return { status: "interrupted", text: outcome.stdout.trim(), error: "interrupted" }
+  }
+  if (outcome.spawnError) {
+    return { status: "unavailable", text: "", error: `${command}: ${outcome.spawnError.message}` }
+  }
+  const parsed = parseHermesEvents(outcome.stdout)
+  if (outcome.code !== 0 || parsed.isError) {
+    return {
+      status: "failed",
+      text: parsed.text ? parsed.text : outcome.stderr.trim().slice(-1000),
+      ...(parsed.externalSessionID ? { externalSessionID: parsed.externalSessionID } : {}),
+      ...(parsed.inputTokens !== undefined ? { inputTokens: parsed.inputTokens } : {}),
+      ...(parsed.outputTokens !== undefined ? { outputTokens: parsed.outputTokens } : {}),
+      error: parsed.error ?? `exit code ${outcome.code ?? "unknown"}`,
+    }
+  }
+  return {
+    status: "succeeded",
+    text: parsed.text,
+    ...(parsed.externalSessionID ? { externalSessionID: parsed.externalSessionID } : {}),
+    ...(parsed.inputTokens !== undefined ? { inputTokens: parsed.inputTokens } : {}),
+    ...(parsed.outputTokens !== undefined ? { outputTokens: parsed.outputTokens } : {}),
+  }
+}
+
+export type OpenclawResult = {
+  text: string
+  externalSessionID?: string
+  isError: boolean
+  error?: string
+  costUSD?: number
+  inputTokens?: number
+  outputTokens?: number
+}
+
+/**
+ * Find the agent-exec envelope in stdout: the CLI prints exactly one
+ * JSON document, but a wrapper or a future version may surround it,
+ * so a whole-output parse is tried first and a line scan (last
+ * envelope-shaped line wins) second. Envelope-shaped means the
+ * exec contract's own markers: a string `status` plus a `final`
+ * string or a `payloads` array.
+ */
+function openclawEnvelope(stdout: string): Record<string, unknown> | undefined {
+  const shaped = (candidate: unknown): Record<string, unknown> | undefined => {
+    const record = recordValue(candidate)
+    if (!record) return undefined
+    if (typeof record.status !== "string") return undefined
+    if (typeof record.final === "string" || Array.isArray(record.payloads)) return record
+    return undefined
+  }
+  try {
+    const whole = shaped(JSON.parse(stdout.trim()))
+    if (whole) return whole
+  } catch {
+    // Not a single JSON document; the line scan below still applies.
+  }
+  const lines = stdout.split("\n")
+  for (let index = lines.length - 1; index >= 0; index--) {
+    const trimmed = lines[index].trim()
+    if (!trimmed.startsWith("{")) continue
+    try {
+      const found = shaped(JSON.parse(trimmed))
+      if (found) return found
+    } catch {
+      continue
+    }
+  }
+  return undefined
+}
+
+/**
+ * Parse the `openclaw agent exec --json` envelope: the strict
+ * process contract the CLI's own exec command documents in source.
+ * The fields that carry run facts:
+ *
+ * - `status` is `ok`, `error`, or `timeout`, with `ok` its boolean
+ *   mirror; anything but `ok` is a failed run.
+ * - `final` is the reply text (the CLI's own projection of its
+ *   payloads: non-error, non-reasoning, non-commentary texts joined).
+ *   Without it, the same projection is applied to `payloads` here.
+ * - `sessionId` names the embedded session the turn ran in; it is
+ *   an empty string when the CLI has none to report, and stays
+ *   absent here rather than becoming an invented id.
+ * - `usage` carries token counts (`input`, `output`) and `costUsd`
+ *   the dollar figure, each only when the CLI reports them.
+ * - `error.message` is the failure, in the CLI's own words.
+ *
+ * Output that is not the envelope falls back honestly to the plain
+ * text itself, the same posture as the Claude parser.
+ */
+export function parseOpenclawResult(stdout: string): OpenclawResult {
+  const envelope = openclawEnvelope(stdout)
+  if (!envelope) return { text: stdout.trim(), isError: false }
+  const payloads = Array.isArray(envelope.payloads) ? envelope.payloads : []
+  const payloadText = payloads
+    .map((payload) => recordValue(payload))
+    .flatMap((payload) =>
+      payload !== undefined &&
+      payload.isError !== true &&
+      payload.isReasoning !== true &&
+      payload.isCommentary !== true &&
+      typeof payload.text === "string" &&
+      payload.text.trim().length > 0
+        ? [payload.text.trimEnd()]
+        : [],
+    )
+    .join("\n")
+  const text =
+    typeof envelope.final === "string" && envelope.final.length > 0 ? envelope.final : payloadText
+  const usage = recordValue(envelope.usage)
+  const inputTokens = usage ? finiteNumber(usage.input) : undefined
+  const outputTokens = usage ? finiteNumber(usage.output) : undefined
+  const costUSD = finiteNumber(envelope.costUsd)
+  const error = recordValue(envelope.error)
+  const isError = envelope.status !== "ok" || envelope.ok === false
+  return {
+    text,
+    ...(typeof envelope.sessionId === "string" && envelope.sessionId.length > 0
+      ? { externalSessionID: envelope.sessionId }
+      : {}),
+    isError,
+    ...(isError && typeof error?.message === "string" && error.message.length > 0 ? { error: error.message } : {}),
+    ...(costUSD !== undefined ? { costUSD } : {}),
+    ...(inputTokens !== undefined ? { inputTokens } : {}),
+    ...(outputTokens !== undefined ? { outputTokens } : {}),
+  }
+}
+
+export type OpenclawActorRun = ActorRun
+
+/**
+ * The openclaw adapter spine (UNI spec §5, local process transport):
+ * spawn `openclaw agent exec --json` with `--cwd` pinning the agent
+ * workspace and tool working directory to the target directory (the
+ * exec surface is the CLI's isolated headless turn: no gateway
+ * session is touched and no reply is delivered anywhere). Exit
+ * codes are the contract's own: 0 ok, 1 error, 2 timeout, all graded
+ * as the shared shape requires. OpenClaw has no instruction channel
+ * Grist can honestly use (its workspace rules files are the user's
+ * own), so the handoff packet arrives through the prompt prefix
+ * (§5.3's last resort, recorded as such by the rendering ladder);
+ * should an instruction text ever be handed to this runner directly,
+ * it is prefixed the same way rather than dropped. Process
+ * discipline is the shared one.
+ */
+export async function runOpenclawActor(input: {
+  adapter: AgentAdapter
+  prompt: string
+  directory: string
+  signal?: AbortSignal
+  instructions?: string
+}): Promise<OpenclawActorRun> {
+  const command = input.adapter.command ?? "openclaw"
+  if (input.signal?.aborted) {
+    return { status: "interrupted", text: "", error: "aborted before start" }
+  }
+  const prompt = input.instructions ? `${input.instructions}\n\n${input.prompt}` : input.prompt
+  const outcome = await spawnActorProcess({
+    command,
+    args: ["agent", "exec", "--cwd", input.directory, "--json", prompt],
+    directory: input.directory,
+    signal: input.signal,
+  })
+  if (outcome.aborted) {
+    return { status: "interrupted", text: outcome.stdout.trim(), error: "interrupted" }
+  }
+  if (outcome.spawnError) {
+    return { status: "unavailable", text: "", error: `${command}: ${outcome.spawnError.message}` }
+  }
+  const parsed = parseOpenclawResult(outcome.stdout)
+  if (outcome.code !== 0 || parsed.isError) {
+    return {
+      status: "failed",
+      text: parsed.text ? parsed.text : outcome.stderr.trim().slice(-1000),
+      ...(parsed.externalSessionID ? { externalSessionID: parsed.externalSessionID } : {}),
+      ...(parsed.costUSD !== undefined ? { costUSD: parsed.costUSD } : {}),
+      ...(parsed.inputTokens !== undefined ? { inputTokens: parsed.inputTokens } : {}),
+      ...(parsed.outputTokens !== undefined ? { outputTokens: parsed.outputTokens } : {}),
+      error: parsed.error ?? `exit code ${outcome.code ?? "unknown"}`,
+    }
+  }
+  return {
+    status: "succeeded",
+    text: parsed.text,
+    ...(parsed.externalSessionID ? { externalSessionID: parsed.externalSessionID } : {}),
+    ...(parsed.costUSD !== undefined ? { costUSD: parsed.costUSD } : {}),
     ...(parsed.inputTokens !== undefined ? { inputTokens: parsed.inputTokens } : {}),
     ...(parsed.outputTokens !== undefined ? { outputTokens: parsed.outputTokens } : {}),
   }

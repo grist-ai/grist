@@ -172,6 +172,16 @@ describe("renderInvocation (UNI spec §5.3)", () => {
     expect(invocation.instructions).toContain("# Handoff from Grist")
   })
 
+  test("opencode renders through its inline-config agent channel; hermes and openclaw take the prefix", () => {
+    expect(handoffRenderingFor("opencode")).toBe("system_prompt")
+    const invocation = renderInvocation({ driver: "opencode", packet, basePrompt: "the ask" })
+    expect(invocation.rendering).toBe("system_prompt")
+    expect(invocation.prompt).toBe("the ask")
+    expect(invocation.instructions).toContain("# Handoff from Grist")
+    expect(handoffRenderingFor("hermes")).toBe("prompt_prefix")
+    expect(handoffRenderingFor("openclaw")).toBe("prompt_prefix")
+  })
+
   test("a driver with no instruction channel falls back to the prompt prefix", () => {
     expect(handoffRenderingFor("custom")).toBe("prompt_prefix")
     const invocation = renderInvocation({ driver: "custom", packet, basePrompt: "the ask" })

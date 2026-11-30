@@ -221,17 +221,21 @@ export function renderHandoffPacket(packet: HandoffPacket): string {
 }
 
 /**
- * The best rendering a driver genuinely accepts (§5.3). Both current
- * runners take a real instruction channel: Claude Code accepts
+ * The best rendering a driver genuinely accepts (§5.3). Three runners
+ * take a real instruction channel: Claude Code accepts
  * `--append-system-prompt`, Codex accepts the `developer_instructions`
- * config override. The worktree brief file that tops the ladder would
- * mean writing into CLAUDE.md / AGENTS.md, which are the user's own
- * files, so the instruction channel is the best available that leaves
- * the worktree untouched. Drivers without an instruction channel fall
- * back to the prompt prefix, honestly recorded as such.
+ * config override, and OpenCode accepts an agent defined through
+ * inline config content whose `prompt` is its system prompt. The
+ * worktree brief file that tops the ladder would mean writing into
+ * CLAUDE.md / AGENTS.md, which are the user's own files, so the
+ * instruction channel is the best available that leaves the worktree
+ * untouched. Drivers without an instruction channel (Hermes and
+ * OpenClaw: their rules files are likewise the user's own, and
+ * neither documents a per-run system prompt flag) fall back to the
+ * prompt prefix, honestly recorded as such.
  */
 export function handoffRenderingFor(driver: AdapterDriver): HandoffRendering {
-  if (driver === "claude_code" || driver === "codex") return "system_prompt"
+  if (driver === "claude_code" || driver === "codex" || driver === "opencode") return "system_prompt"
   return "prompt_prefix"
 }
 

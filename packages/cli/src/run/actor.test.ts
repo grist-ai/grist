@@ -118,9 +118,83 @@ describe("actorRunner", () => {
     expect(run.externalSessionID).toBe("sess_cli")
   })
 
+  test("dispatches an opencode registration to the opencode runner", async () => {
+    const stream = [
+      JSON.stringify({ type: "text", timestamp: 1, sessionID: "ses_cli", part: { type: "text", text: "done from opencode" } }),
+      JSON.stringify({
+        type: "step_finish",
+        timestamp: 2,
+        sessionID: "ses_cli",
+        part: { type: "step-finish", reason: "stop", tokens: { input: 10, output: 4 }, cost: 0.5 },
+      }),
+    ].join("\n")
+    const dir = stubDir({ stub: `#!/bin/sh\ncat <<'EOF'\n${stream}\nEOF\n` })
+    const adapter = adapterFor("opencode", path.join(dir, "stub"))
+    const runner = actorRunner(adapter)
+    expect(runner).toBeDefined()
+    const run = await runner!({ adapter, prompt: "fix", directory: dir })
+    expect(run).toEqual({
+      status: "succeeded",
+      text: "done from opencode",
+      externalSessionID: "ses_cli",
+      costUSD: 0.5,
+      inputTokens: 10,
+      outputTokens: 4,
+    })
+  })
+
+  test("dispatches a hermes registration to the hermes runner", async () => {
+    const stream = [
+      JSON.stringify({ type: "system", subtype: "init", session_id: "hermes_cli", timestamp: 1 }),
+      JSON.stringify({
+        type: "result",
+        session_id: "hermes_cli",
+        exit_code: 0,
+        text: "done from hermes",
+        tokens: { input: 20, output: 6, total: 26 },
+        timestamp: 2,
+      }),
+    ].join("\n")
+    const dir = stubDir({ stub: `#!/bin/sh\ncat <<'EOF'\n${stream}\nEOF\n` })
+    const adapter = adapterFor("hermes", path.join(dir, "stub"))
+    const runner = actorRunner(adapter)
+    expect(runner).toBeDefined()
+    const run = await runner!({ adapter, prompt: "fix", directory: dir })
+    expect(run).toEqual({
+      status: "succeeded",
+      text: "done from hermes",
+      externalSessionID: "hermes_cli",
+      inputTokens: 20,
+      outputTokens: 6,
+    })
+  })
+
+  test("dispatches an openclaw registration to the openclaw runner", async () => {
+    const envelope = JSON.stringify({
+      ok: true,
+      status: "ok",
+      final: "done from openclaw",
+      payloads: [{ text: "done from openclaw" }],
+      usage: { input: 30, output: 8 },
+      sessionId: "claw_cli",
+    })
+    const dir = stubDir({ stub: `#!/bin/sh\necho '${envelope}'\n` })
+    const adapter = adapterFor("openclaw", path.join(dir, "stub"))
+    const runner = actorRunner(adapter)
+    expect(runner).toBeDefined()
+    const run = await runner!({ adapter, prompt: "fix", directory: dir })
+    expect(run).toEqual({
+      status: "succeeded",
+      text: "done from openclaw",
+      externalSessionID: "claw_cli",
+      inputTokens: 30,
+      outputTokens: 8,
+    })
+  })
+
   test("admitted drivers without a runner return undefined", () => {
-    expect(actorRunner(adapterFor("opencode", "opencode"))).toBeUndefined()
     expect(actorRunner(adapterFor("grist_native", "grist"))).toBeUndefined()
+    expect(actorRunner(adapterFor("cursor", "cursor"))).toBeUndefined()
     expect(actorRunner(adapterFor("custom", "whatever"))).toBeUndefined()
   })
 })
