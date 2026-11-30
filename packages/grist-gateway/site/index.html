@@ -1397,6 +1397,38 @@ grist run --format json --auto -s "$SESSION_ID" "Continue: …" &lt; /dev/null</
           </form>
           <section class="admin-list" id="team-runs-list"></section>
           </div>
+          <div id="team-mcp-panel">
+          <h2>MCP gateway</h2>
+          <p class="muted">
+            The team MCP endpoint (<code>/v1/mcp</code>, streamable
+            HTTP) serves the same surface as the local endpoint from
+            gateway state: the team's skills, the six Grist tools,
+            and brokered tools from remote MCP server registrations
+            whose credentials are configured. Standing account keys
+            connect as the account holder with its real ACLs;
+            run-scoped tokens are minted per hosted run
+            (<code>grist mcp token mint --gateway</code>), carry one
+            container's scope, and die at run end or TTL, whichever
+            comes first. A hosted outcome proposal lands attested:
+            the gateway cannot re-run checks on the caller's
+            machine, so it never records a hosted proposal as
+            verified. Cross-boundary calls park in the inbox instead
+            of executing.
+          </p>
+          <h3>Connected clients</h3>
+          <section class="admin-list" id="team-mcp-clients"></section>
+          <h3>Remote MCP servers</h3>
+          <section class="admin-list" id="team-mcp-servers"></section>
+          <h3>Attested outcome proposals</h3>
+          <section class="admin-list" id="team-mcp-attested"></section>
+          <h3>Call audit</h3>
+          <p class="muted">
+            Every call at the endpoint, with argument hashes and
+            redacted summaries only — never raw arguments.
+          </p>
+          <section class="admin-list" id="team-mcp-audit"></section>
+          <span class="muted" id="team-mcp-msg" role="status"></span>
+          </div>
         </section>
         <section class="install">
           <h2>Notifications</h2>

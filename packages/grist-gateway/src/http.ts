@@ -1,6 +1,15 @@
 import path from "path"
-import { createHash, createHmac, timingSafeEqual } from "node:crypto"
+import { createHash, createHmac, randomBytes, timingSafeEqual } from "node:crypto"
 import { composeMechanisms, loadMechanismProfile } from "@grist-ai/logic"
+import {
+  createMcpServer,
+  handleMcpHttpRequest,
+  hashMcpArgs,
+  MCP_TOOL_NAMES,
+  RUN_TOKEN_DEFAULT_TTL_MS,
+  summarizeMcpArgs,
+  type McpUpstreamConnection,
+} from "@grist-ai/logic"
 import { composeRung, scoreTask } from "@grist-ai/logic"
 import { publicModelRef, PUBLIC_RUNGS, PUBLIC_RUNG_NAME, type Rung } from "@grist-ai/logic"
 import { resolveRung, resolveRungWithOverrides } from "./ladder.js"
@@ -21,6 +30,7 @@ import {
   type InboxItemRow,
   type InviteRow,
   type ListenerRunRequestRow,
+  type McpRunTokenRow,
   type NotificationRow,
   type TeamMemoryAuditRow,
   type TeamMemoryPushInput,
@@ -46,6 +56,14 @@ import { parseBotDefinition } from "./bots.js"
 import { parseAgentAdapter } from "./actors.js"
 import { ACTOR_POLICY_OBJECT_NAME, parseActorPolicy } from "./actor-policy.js"
 import { parseMcpServerRegistration } from "./mcp-servers.js"
+import {
+  createGatewayMcpProviders,
+  coreCallerForIdentity,
+  gatewayRemoteServerState,
+  gatewayRunTokenState,
+  hashGatewayRunToken,
+  type GatewayMcpIdentity,
+} from "./mcp-team.js"
 import type { ListenerBotBinding } from "./store.js"
 import { findSecretKind } from "./secrets-scan.js"
 import { canonicalApiKey } from "./codes.js"
@@ -275,6 +293,18 @@ const LISTENER_RUNNER_RATE_LIMIT = { limit: 600, windowMs: 3_600_000 }
  */
 const INBOX_POST_RATE_LIMIT = { limit: 600, windowMs: 3_600_000 }
 const INBOX_DECIDE_RATE_LIMIT = { limit: 120, windowMs: 3_600_000 }
+/**
+ * Team MCP endpoint (S-MCPG4): MCP clients are chatty by design
+ * (a list and a call per step), so the call bucket is generous and
+ * bounds a runaway loop, not a working agent; token minting is a
+ * delegation act, bounded like API key minting. A hosted run token
+ * never outlives a day whatever TTL its minter asks for.
+ */
+const MCP_CALL_RATE_LIMIT = { limit: 1200, windowMs: 3_600_000 }
+const MCP_TOKEN_MINT_RATE_LIMIT = { limit: 60, windowMs: 3_600_000 }
+const MCP_MAX_BODY_BYTES = 1024 * 1024
+const MCP_TOKEN_MAX_TTL_MS = 24 * 3_600_000
+const MCP_RUN_TOKEN_PATTERN = /^grist_rt_[0-9a-f]{64}$/
 /** ACL changes are deliberate admin acts, never a hot path (S-FS4a). */
 const ACL_CHANGE_RATE_LIMIT = { limit: 120, windowMs: 3_600_000 }
 const INBOX_QUESTION_MAX_CHARS = 2000
@@ -314,6 +344,10 @@ export function createGateway(opts: GatewayOptions = {}) {
   const masterKey = opts.masterKey ?? parseMasterKey(process.env.GRIST_MASTER_KEY)
   const store = opts.store ?? openGatewayStore(opts.dbPath ?? ":memory:", { masterKey })
   const windows = new Map<string, { count: number; reset: number }>()
+  // Brokered upstream connections for the team MCP endpoint
+  // (S-MCPG4): remote MCP sessions are gateway assets, shared
+  // across requests and callers of a team, keyed by registration.
+  const mcpConnections = new Map<string, Promise<McpUpstreamConnection>>()
   const fetchImpl = opts.fetch ?? globalThis.fetch
   const now = opts.now ?? Date.now
   // B8: upstream calls must never hang the gateway worker. Every fetchImpl
@@ -631,6 +665,18 @@ export function createGateway(opts: GatewayOptions = {}) {
     }
     if (pathname === "/v1/inbox" || pathname.startsWith("/v1/inbox/")) {
       return inbox(req, pathname)
+    }
+    if (pathname === "/v1/mcp") {
+      return mcpEndpoint(req)
+    }
+    if (pathname === "/v1/mcp/tokens" || pathname.startsWith("/v1/mcp/tokens/")) {
+      return mcpTokens(req, pathname)
+    }
+    if (pathname === "/v1/mcp/clients") {
+      return mcpClients(req)
+    }
+    if (pathname === "/v1/mcp/servers/ack") {
+      return mcpServerAck(req)
     }
 
     if (pathname === "/v1/rung-models") {
@@ -2504,6 +2550,372 @@ export function createGateway(opts: GatewayOptions = {}) {
     }
 
     return json(404, { error: "not found" })
+  }
+
+  /**
+   * Resolve a team MCP endpoint caller (S-MCPG4): a run-scoped
+   * token (`Authorization: Bearer grist_rt_...`, verified by hash
+   * against the token store, its team and its minter's continuing
+   * membership re-read on every request, so a dead token is dead
+   * mid-session too), or a standing account credential through
+   * the gateway's usual resolution. The team endpoint has no
+   * anonymous caller: a remote caller always authenticates.
+   */
+  async function resolveMcpIdentity(req: Request): Promise<GatewayMcpIdentity | Response> {
+    const bearer = req.headers.get("Authorization") ?? ""
+    const bearerValue = bearer.startsWith("Bearer ") ? bearer.slice(7).trim() : ""
+    if (bearerValue.startsWith("grist_rt_")) {
+      if (!MCP_RUN_TOKEN_PATTERN.test(bearerValue)) return json(401, { error: "unauthorized" })
+      const row = store.mcpRunTokenByHash(hashGatewayRunToken(bearerValue))
+      if (!row) return json(401, { error: "unauthorized" })
+      const state = gatewayRunTokenState(row, now())
+      if (state === "ended") return json(401, { error: "run token ended with its run" })
+      if (state === "expired") return json(401, { error: "run token expired" })
+      const mine = store.getTeamForUser(row.minter_uid)
+      if (!mine || mine.team.id !== row.team_id) return json(401, { error: "unauthorized" })
+      return { kind: "token", teamId: row.team_id, token: row }
+    }
+    const invite = await resolveInvite(req)
+    if (invite instanceof Response) return invite
+    const account = store.getAccountByInvite(invite.code)
+    if (!account) return json(403, { error: "an account is required for the team MCP endpoint" })
+    const mine = store.getTeamForUser(account.firebase_uid)
+    if (!mine) return json(409, { error: "not in a team" })
+    return {
+      kind: "account",
+      teamId: mine.team.id,
+      uid: account.firebase_uid,
+      userId: account.user_id,
+      inviteCode: invite.code,
+      keyId: invite.keyId,
+      keyKind: invite.keyKind,
+      role: mine.membership.role,
+    }
+  }
+
+  /**
+   * The team MCP endpoint itself (S-MCPG4): streamable HTTP,
+   * stateless per request, serving the local endpoint's surface
+   * (skills, the six Grist tools, brokered remote upstream tools)
+   * from gateway state through the shared protocol core. Identity
+   * is resolved before the core runs, and the core's caller is
+   * that identity in core terms (a token narrows by scope; an
+   * account is narrowed by the providers' own ACL enforcement).
+   */
+  async function mcpEndpoint(req: Request): Promise<Response> {
+    const identity = await resolveMcpIdentity(req)
+    if (identity instanceof Response) return identity
+    const declared = Number(req.headers.get("content-length"))
+    if (Number.isFinite(declared) && declared > MCP_MAX_BODY_BYTES) {
+      return json(413, { error: "payload too large" })
+    }
+    const rateKey =
+      identity.kind === "token" ? `mcp:token:${identity.token.id}` : `mcp:acct:${identity.uid}`
+    if (!allowWindow(rateKey, MCP_CALL_RATE_LIMIT.limit, MCP_CALL_RATE_LIMIT.windowMs)) {
+      return json(429, { error: "too many MCP calls — try again later" })
+    }
+    const providers = createGatewayMcpProviders({
+      store,
+      identity,
+      inboxTtlMs: inboxParkTtlMs,
+      now,
+      connections: mcpConnections,
+    })
+    const server = createMcpServer(providers.skills, { tools: providers.tools })
+    return handleMcpHttpRequest(server, req, { authenticate: () => coreCallerForIdentity(identity) })
+  }
+
+  function publicMcpRunToken(row: McpRunTokenRow) {
+    let tools: string[] = []
+    try {
+      const parsed = JSON.parse(row.tools) as unknown
+      if (Array.isArray(parsed)) tools = parsed.filter((tool): tool is string => typeof tool === "string")
+    } catch {
+      tools = []
+    }
+    return {
+      id: row.id,
+      container: row.container,
+      conversation_id: row.conversation_id,
+      session_id: row.session_id,
+      actor: row.actor,
+      tools,
+      minter_user_id: row.minter_user_id,
+      created_at: row.created_at,
+      expires_at: row.expires_at,
+      ended_at: row.ended_at,
+      state: gatewayRunTokenState(row, now()),
+    }
+  }
+
+  function auditMcpTokenEvent(input: {
+    teamId: string
+    actorUid: string
+    caller: "token" | "api_key" | "account"
+    row: McpRunTokenRow
+    tool: "token.mint" | "token.end"
+  }) {
+    store.recordMcpAuditRow({
+      teamId: input.teamId,
+      actorUid: input.actorUid,
+      row: {
+        caller: input.caller,
+        token_id: input.row.id,
+        ...(input.row.actor ? { actor: input.row.actor } : {}),
+        ...(input.row.session_id ? { run_id: input.row.session_id } : {}),
+        ...(input.row.conversation_id ? { conversation_id: input.row.conversation_id } : {}),
+        container: input.row.container,
+        tool: input.tool,
+        server: "grist",
+        effects_class: "write_local",
+        args_hash: hashMcpArgs({ token_id: input.row.id, container: input.row.container }),
+        args_summary: summarizeMcpArgs({ container: input.row.container }),
+        status: "ok",
+        duration_ms: 0,
+        at: now(),
+      },
+    })
+  }
+
+  /**
+   * Run-token lifecycle for the team endpoint (S-MCPG4, spec
+   * §4.4): mint (an authenticated call by the run's owner; the
+   * local spine reaches it with the account's own credential when
+   * it brokers a hosted run), list (the minter's own tokens; team
+   * owner/admins see the team's), and end (run end or revocation:
+   * the minter, a team owner/admin, or the token itself ending
+   * its own run). Connector keys manage none of it: they are
+   * scoped read credentials, and minting is a delegation act.
+   */
+  async function mcpTokens(req: Request, pathname: string): Promise<Response> {
+    if (req.method !== "POST") return json(405, { error: "method not allowed" })
+
+    if (pathname === "/v1/mcp/tokens/end") {
+      const bearer = req.headers.get("Authorization") ?? ""
+      const bearerValue = bearer.startsWith("Bearer ") ? bearer.slice(7).trim() : ""
+      if (MCP_RUN_TOKEN_PATTERN.test(bearerValue)) {
+        const row = store.mcpRunTokenByHash(hashGatewayRunToken(bearerValue))
+        if (!row) return json(401, { error: "unauthorized" })
+        const ended = store.endMcpRunToken(row.team_id, row.id, now())
+        if (ended) {
+          auditMcpTokenEvent({ teamId: row.team_id, actorUid: row.minter_uid, caller: "token", row, tool: "token.end" })
+        }
+        const current = store.getMcpRunToken(row.team_id, row.id)
+        return json(200, {
+          ok: true,
+          ended,
+          state: current ? gatewayRunTokenState(current, now()) : "ended",
+        })
+      }
+    }
+
+    const invite = await resolveInvite(req)
+    if (invite instanceof Response) return invite
+    if (invite.keyKind === "connector") {
+      return json(403, { error: "connector keys cannot manage MCP run tokens" })
+    }
+    const account = store.getAccountByInvite(invite.code)
+    if (!account) return json(403, { error: "an account is required for MCP run tokens" })
+    const uid = account.firebase_uid
+    const mine = store.getTeamForUser(uid)
+    if (!mine) return json(409, { error: "not in a team" })
+    const teamId = mine.team.id
+    const callerKind = invite.keyId ? ("api_key" as const) : ("account" as const)
+
+    if (pathname === "/v1/mcp/tokens") {
+      if (!allowWindow(`mcptokenmint:${uid}`, MCP_TOKEN_MINT_RATE_LIMIT.limit, MCP_TOKEN_MINT_RATE_LIMIT.windowMs)) {
+        return json(429, { error: "too many run tokens minted — try again later" })
+      }
+      const body = await readJson(req)
+      const container = typeof body?.container === "string" ? body.container : ""
+      if (!container || container.length > 256) {
+        return json(400, { error: "a container is required" })
+      }
+      if (store.teamContainerAccess(teamId, container, uid) === "none") {
+        return json(403, { error: "that container is not visible to you; a token can only scope what its minter can read" })
+      }
+      const optionalString = (value: unknown) =>
+        typeof value === "string" && value.length > 0 && value.length <= 128 ? value : undefined
+      let tools: string[] = [...MCP_TOOL_NAMES]
+      if (body?.tools !== undefined) {
+        if (!Array.isArray(body.tools) || body.tools.length > 64) {
+          return json(400, { error: "tools must be an array of tool names" })
+        }
+        const brokeredName = /^[a-z0-9][a-z0-9_-]*__[A-Za-z0-9][A-Za-z0-9._-]*$/
+        for (const tool of body.tools) {
+          if (
+            typeof tool !== "string" ||
+            (!(MCP_TOOL_NAMES as readonly string[]).includes(tool) && !brokeredName.test(tool))
+          ) {
+            return json(400, { error: `unknown tool name: ${String(tool)}` })
+          }
+        }
+        tools = body.tools as string[]
+      }
+      const ttlMs =
+        typeof body?.ttl_ms === "number" && Number.isFinite(body.ttl_ms)
+          ? Math.min(MCP_TOKEN_MAX_TTL_MS, Math.max(60_000, Math.floor(body.ttl_ms)))
+          : RUN_TOKEN_DEFAULT_TTL_MS
+      const token = `grist_rt_${randomBytes(32).toString("hex")}`
+      const row = store.createMcpRunToken({
+        teamId,
+        minterUid: uid,
+        minterUserId: account.user_id,
+        hash: hashGatewayRunToken(token),
+        container,
+        conversationId: optionalString(body?.conversation_id),
+        sessionId: optionalString(body?.session_id),
+        actor: optionalString(body?.actor),
+        tools,
+        ttlMs,
+        now: now(),
+      })
+      auditMcpTokenEvent({ teamId, actorUid: uid, caller: callerKind, row, tool: "token.mint" })
+      // The token value is shown exactly once, here; only its hash is stored.
+      return json(201, { token, ...publicMcpRunToken(row) })
+    }
+
+    if (pathname === "/v1/mcp/tokens/list") {
+      const all = store.listMcpRunTokens(teamId)
+      const visible =
+        mine.membership.role === "owner" || mine.membership.role === "admin"
+          ? all
+          : all.filter((row) => row.minter_uid === uid)
+      return json(200, { tokens: visible.map(publicMcpRunToken) })
+    }
+
+    if (pathname === "/v1/mcp/tokens/end") {
+      const body = await readJson(req)
+      const id = typeof body?.id === "string" ? body.id : ""
+      if (!id) return json(400, { error: "id is required" })
+      const row = store.getMcpRunToken(teamId, id)
+      if (!row) return json(404, { error: "run token not found" })
+      const canEnd =
+        row.minter_uid === uid || mine.membership.role === "owner" || mine.membership.role === "admin"
+      if (!canEnd) {
+        return json(403, { error: "only the token's minter or a team owner/admin can end it" })
+      }
+      const ended = store.endMcpRunToken(teamId, id, now())
+      if (ended) auditMcpTokenEvent({ teamId, actorUid: uid, caller: callerKind, row, tool: "token.end" })
+      const current = store.getMcpRunToken(teamId, id)
+      return json(200, {
+        ok: true,
+        ended,
+        state: current ? gatewayRunTokenState(current, now()) : "ended",
+      })
+    }
+
+    return json(404, { error: "not found" })
+  }
+
+  /**
+   * The dashboard's MCP gateway view (S-MCPG4): the connected
+   * clients (the account's standing keys and the team's run
+   * tokens, with scope and expiry), the remote registrations'
+   * configuration state, the description-change state, recent
+   * attested outcome proposals, and the call audit. An
+   * account-holder surface: a delegated key cannot enumerate the
+   * team's clients.
+   */
+  async function mcpClients(req: Request): Promise<Response> {
+    if (req.method !== "POST") return json(405, { error: "method not allowed" })
+    const invite = await resolveInvite(req)
+    if (invite instanceof Response) return invite
+    if (invite.keyId !== null) {
+      return json(403, {
+        error: "the MCP clients view requires the account holder's own credential — a delegated API key cannot enumerate clients",
+        reason: "mcp_clients_requires_account_auth",
+      })
+    }
+    const account = store.getAccountByInvite(invite.code)
+    if (!account) return json(403, { error: "an account is required" })
+    const uid = account.firebase_uid
+    const mine = store.getTeamForUser(uid)
+    if (!mine) return json(409, { error: "not in a team" })
+    const all = store.listMcpRunTokens(mine.team.id)
+    const visible =
+      mine.membership.role === "owner" || mine.membership.role === "admin"
+        ? all
+        : all.filter((row) => row.minter_uid === uid)
+    return json(200, {
+      endpoint: "/v1/mcp",
+      run_tokens: visible.map(publicMcpRunToken),
+      standing_keys: store.listApiKeys(invite.code),
+      servers: gatewayRemoteServerState(store, mine.team.id, { uid }),
+      description_status: store.listMcpServerStatus(mine.team.id),
+      attested: store.listAttestedOutcomes(mine.team.id, 20).map((row) => ({
+        id: row.id,
+        container: row.container,
+        actor: row.actor,
+        author_user_id: row.author_user_id,
+        content: row.content,
+        session_id: row.session_id,
+        created_at: row.created_at,
+      })),
+      audit: store.listMcpAuditRows(mine.team.id, 50),
+    })
+  }
+
+  /**
+   * Acknowledge one brokered tool's changed description at the
+   * team endpoint (S-MCPG4): the seen description becomes the
+   * baseline and the tool's calls resume. A human act on the
+   * account holder's own credential, like an inbox decision: a
+   * delegated key cannot approve new prompt surface for the team.
+   */
+  async function mcpServerAck(req: Request): Promise<Response> {
+    if (req.method !== "POST") return json(405, { error: "method not allowed" })
+    const invite = await resolveInvite(req)
+    if (invite instanceof Response) return invite
+    if (invite.keyId !== null) {
+      return json(403, {
+        error: "acknowledging a changed tool description requires the account holder's own credential — a delegated API key cannot approve prompt surface",
+        reason: "mcp_ack_requires_account_auth",
+      })
+    }
+    const account = store.getAccountByInvite(invite.code)
+    if (!account) return json(403, { error: "an account is required" })
+    const uid = account.firebase_uid
+    const mine = store.getTeamForUser(uid)
+    if (!mine) return json(409, { error: "not in a team" })
+    const body = await readJson(req)
+    const container = typeof body?.container === "string" ? body.container : ""
+    const name = typeof body?.name === "string" ? body.name : ""
+    const tool = typeof body?.tool === "string" ? body.tool : ""
+    if (!container || !name || !tool) {
+      return json(400, { error: "container, name and tool are required" })
+    }
+    const stored = store.listMcpServerStatus(mine.team.id, { container, name })[0]
+    const entry = stored?.tools.find((candidate) => candidate.tool === tool)
+    if (!stored || !entry) return json(404, { error: "no description state for that server and tool" })
+    const baseline = entry.seen_hash ?? entry.description_hash
+    store.reportMcpServerStatus(mine.team.id, uid, {
+      container,
+      name,
+      ...(stored.registration_id ? { registrationId: stored.registration_id } : {}),
+      tools: stored.tools.map((candidate) =>
+        candidate.tool === tool
+          ? { tool, description_hash: baseline, seen_hash: baseline, status: "current" }
+          : candidate,
+      ),
+    })
+    store.recordMcpAuditRow({
+      teamId: mine.team.id,
+      actorUid: uid,
+      row: {
+        caller: "account",
+        container,
+        tool: "upstream.description_acknowledged",
+        server: name,
+        effects_class: "write_local",
+        args_hash: hashMcpArgs({ container, name, tool }),
+        args_summary: summarizeMcpArgs({ container, name, tool }),
+        status: "ok",
+        duration_ms: 0,
+        at: now(),
+      },
+    })
+    return json(200, { ok: true, container, name, tool, status: "current" })
   }
 
   async function usage(req: Request): Promise<Response> {

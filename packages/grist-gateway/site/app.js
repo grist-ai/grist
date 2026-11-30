@@ -1122,6 +1122,7 @@ async function loadTeam() {
     void loadTeamObjects()
     void loadTeamAcl()
     void loadTeamActorRuns()
+    void loadTeamMcp()
     document.getElementById("team-usage-total").textContent =
       `$${Number(usage.data.total_spent_usd ?? 0).toFixed(2)} spent by the team in total.`
     document.getElementById("team-usage").innerHTML = (usage.data.members ?? [])
@@ -1844,6 +1845,118 @@ document.getElementById("team-runs-filter")?.addEventListener("submit", (event) 
   event.preventDefault()
   void loadTeamActorRuns()
 })
+
+let teamMcpLoad = 0
+
+/**
+ * The MCP gateway panel (S-MCPG4): connected clients at the team
+ * endpoint (standing keys, and live run tokens with scope and
+ * expiry; a live token can be revoked from here), the remote
+ * registrations' configuration state, recent attested outcome
+ * proposals, and the call audit. Read-mostly: policy still edits
+ * through team objects, and description acknowledgements stay a
+ * deliberate act (the CLI, or the account holder via the API).
+ */
+async function loadTeamMcp() {
+  const gen = ++teamMcpLoad
+  const result = await teamCall("/v1/mcp/clients", {})
+  if (gen !== teamMcpLoad) return
+  const msg = document.getElementById("team-mcp-msg")
+  if (result.status !== 200) {
+    msg.textContent = result.data.error ?? "Couldn’t load the MCP gateway view."
+    return
+  }
+  msg.textContent = ""
+  const data = result.data
+  const keys = (data.standing_keys ?? []).filter((key) => !key.revoked)
+  const tokens = data.run_tokens ?? []
+  const clientRows = [
+    ...keys.map(
+      (key) =>
+        `<article class="admin-row"><span class="pill">standing key</span><code>${escapeHtml(key.name)}</code><span>${escapeHtml(key.kind)} key · account holder identity, real team ACLs</span><span>created ${new Date(key.created_at).toLocaleString()}</span></article>`,
+    ),
+    ...tokens.map((token) => {
+      const scope = [
+        `container ${token.container}`,
+        token.conversation_id ? `conversation ${token.conversation_id}` : "",
+        token.session_id ? `run ${token.session_id}` : "",
+        token.actor ? `actor ${token.actor}` : "",
+      ]
+        .filter(Boolean)
+        .join(" · ")
+      const revoke =
+        token.state === "live"
+          ? `<button class="btn btn-ghost" type="button" data-mcp-revoke="${escapeHtml(token.id)}">Revoke</button>`
+          : ""
+      return `<article class="admin-row"><span class="pill${token.state === "live" ? "" : " pill-dim"}">run token · ${escapeHtml(token.state)}</span><code>${escapeHtml(token.id)}</code><span>${escapeHtml(scope)}</span><span>tools ${escapeHtml(token.tools.join(", "))}</span><span>expires ${new Date(token.expires_at).toLocaleString()}</span>${token.minter_user_id ? `<span>by <code>${escapeHtml(token.minter_user_id)}</code></span>` : ""}${revoke}</article>`
+    }),
+  ]
+  document.getElementById("team-mcp-clients").innerHTML = clientRows.length
+    ? clientRows.join("")
+    : `<p class="muted">No MCP clients yet. A standing key connects from the Keys tab above; a hosted run connects with a run token (grist mcp token mint --gateway).</p>`
+  document.querySelectorAll("[data-mcp-revoke]").forEach((button) => {
+    button.addEventListener("click", () => void revokeMcpToken(button.getAttribute("data-mcp-revoke")))
+  })
+  const statusByKey = new Map(
+    (data.description_status ?? []).map((row) => [`${row.container}/${row.name}`, row]),
+  )
+  const servers = data.servers ?? []
+  document.getElementById("team-mcp-servers").innerHTML = servers.length
+    ? servers
+        .map((server) => {
+          const status = statusByKey.get(`${server.container}/${server.name}`)
+          const changed = (status?.tools ?? []).filter((tool) => tool.status === "changed")
+          return `<article class="admin-row">
+          <code>${escapeHtml(server.container)}/${escapeHtml(server.name)}</code>
+          <span class="pill${server.configured ? "" : " pill-dim"}">${server.configured ? "configured" : "unconfigured"}</span>
+          <span>${escapeHtml(server.note)}</span>
+          ${changed.length ? `<span>description changed for ${changed.map((tool) => escapeHtml(tool.tool)).join(", ")}: calls paused at the team endpoint until acknowledged (POST /v1/mcp/servers/ack)</span>` : ""}
+        </article>`
+        })
+        .join("")
+    : `<p class="muted">No remote MCP server registrations. Local (stdio) registrations are brokered by the local endpoint only; the gateway brokers remote ones.</p>`
+  const attested = data.attested ?? []
+  document.getElementById("team-mcp-attested").innerHTML = attested.length
+    ? attested
+        .map(
+          (row) => `<article class="admin-row">
+          <span>${new Date(row.created_at).toLocaleString()}</span>
+          <code>${escapeHtml(row.container)}</code>
+          <span class="pill pill-dim">attested</span>
+          ${row.actor ? `<span>actor <code>${escapeHtml(row.actor)}</code></span>` : ""}
+          ${row.author_user_id ? `<span>by <code>${escapeHtml(row.author_user_id)}</code></span>` : ""}
+          <span>${escapeHtml(row.content)}</span>
+        </article>`,
+        )
+        .join("")
+    : `<p class="muted">No attested proposals yet. A hosted outcome_propose lands here, never as a verified lesson.</p>`
+  const audit = data.audit ?? []
+  document.getElementById("team-mcp-audit").innerHTML = audit.length
+    ? audit
+        .map(
+          (row) => `<article class="admin-row">
+          <span>${new Date(row.at).toLocaleString()}</span>
+          <code>${escapeHtml(row.tool)}</code>
+          <span>${escapeHtml(row.caller)}${row.actor ? ` · actor ${escapeHtml(row.actor)}` : ""}</span>
+          <span>${escapeHtml(row.effects_class)} · ${escapeHtml(row.status)} · ${row.duration_ms}ms</span>
+          <code>${escapeHtml(row.args_hash.slice(0, 12))}…</code>
+          <span>${escapeHtml(row.args_summary)}</span>
+        </article>`,
+        )
+        .join("")
+    : `<p class="muted">No MCP calls recorded yet.</p>`
+}
+
+async function revokeMcpToken(id) {
+  if (!id) return
+  const result = await teamCall("/v1/mcp/tokens/end", { id })
+  const msg = document.getElementById("team-mcp-msg")
+  if (result.status !== 200) {
+    msg.textContent = result.data.error ?? "Couldn’t revoke that token."
+    return
+  }
+  void loadTeamMcp()
+}
 
 async function loadModels() {
   const gen = ++modelsLoad
