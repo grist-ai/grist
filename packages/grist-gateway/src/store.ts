@@ -29,6 +29,14 @@ import {
   hashApiKey,
 } from "./codes.js"
 import { parseListenerDefinition, parseListenerEnvelope } from "./listeners.js"
+import { parseBotDefinition } from "./bots.js"
+import { parseAgentAdapter } from "./actors.js"
+import {
+  ACTOR_POLICY_OBJECT_NAME,
+  actorPolicyDenial,
+  parseActorPolicy,
+  type ActorPolicy,
+} from "./actor-policy.js"
 import {
   parseWorkflowDefinition,
   renderWorkflowTemplate,
@@ -204,9 +212,12 @@ export type TeamObjectDreamingRun = TeamObjectPolicyCounts & { at: number }
 /** Object kinds in the team filesystem v1 (filesystem spec v1 §3),
  * plus `listener` (next-block spec §6.4 — a definition kind like the
  * others: versioned, admitted, audited; the gateway's webhook intake
- * evaluates the chain heads) and `bot` (bot spec v1, S-BOT1 — the
+ * evaluates the chain heads), `bot` (bot spec v1, S-BOT1 — the
  * composition kind: a definition binding an agent definition, trigger
- * objects, an environment, and an envelope). Memory never lands in
+ * objects, an environment, and an envelope), and `actor_policy`
+ * (universal interface spec v1 §9, S-UNI5 — the per-container actor
+ * governance object: allow/deny plus one metered spend cap, under the
+ * canonical name `actor-policy`). Memory never lands in
  * `team_objects`. */
 export type TeamObjectKind =
   | "skill"
@@ -216,6 +227,7 @@ export type TeamObjectKind =
   | "workflow"
   | "code_map"
   | "bot"
+  | "actor_policy"
 
 export type TeamObjectStatus = "active" | "flagged" | "archived"
 
@@ -445,9 +457,45 @@ export type ListenerRefusalReason =
   | "creator_not_member"
   | "max_runs_per_day"
   | "max_spend_per_day"
+  /** The run's effective actor is a registration the container's
+   * actor policy denies (S-UNI5): a governance refusal, mechanical
+   * like the rest — never parked, since no human approval at claim
+   * time un-denies an actor; a policy edit is the way back. */
+  | "actor_denied"
+
+/** The bot binding a claimed request fires under (S-UNI5): an
+ * enabled bot in the listener's container whose triggers bind this
+ * listener. The runner dispatches the run to the bot's agent —
+ * through the actor spine when that agent is a registration. */
+export type ListenerBotBinding = {
+  name: string
+  agent: string
+  environment: { kind: "worktree" | "sandbox"; name: string }
+}
+
+/** One row of the cross-actor run trail (S-UNI5): a graded outcome
+ * record or an unattended queue request, normalized for the
+ * dashboard. Cost and usage are the run's own reported numbers or
+ * null — never estimated, never invented. */
+export type TeamActorRunRow = {
+  at: number
+  container: string
+  source: "graded" | "listener" | "workflow"
+  actor: string
+  external: boolean
+  grade: "verified" | "attested" | "failed" | null
+  state: string | null
+  cost_usd: number | null
+  input_tokens: number | null
+  output_tokens: number | null
+  spend_usd: number | null
+  session_id: string | null
+  author_user_id: string | null
+  label: string | null
+}
 
 export type ListenerClaimResult =
-  | { status: "claimed"; request: ListenerRunRequestRow }
+  | { status: "claimed"; request: ListenerRunRequestRow; bot?: ListenerBotBinding }
   | { status: "refused"; reason: ListenerRefusalReason; request: ListenerRunRequestRow }
   | {
       status: "parked"
@@ -2030,6 +2078,132 @@ export function openGatewayStore(filePath = ":memory:", opts?: { masterKey?: Buf
     return undefined
   }
 
+  /** The container a queued request's work belongs to: a workflow
+   * request carries its execution's container; a listener request
+   * takes the fired listener object's. */
+  function queueContainer(row: ListenerRunRequestRow): string | undefined {
+    if (row.workflow_id) return workflowExecutionFor(row)?.container
+    const fired = selectTeamObjectById.get(row.team_id, row.listener_id) as
+      | TeamObjectRow
+      | undefined
+    return fired?.container
+  }
+
+  /** A container's actor policy (S-UNI5): the live head of its
+   * canonical `actor-policy` chain, parsed. A removed or unparsable
+   * head reads as no policy — governance that cannot be read must
+   * not silently deny, and the audit trail records the removal. */
+  function actorPolicyFor(teamId: string, container: string): ActorPolicy | undefined {
+    const chain = selectTeamObjectChain.all(
+      teamId,
+      container,
+      "actor_policy",
+      ACTOR_POLICY_OBJECT_NAME,
+    ) as TeamObjectRow[]
+    const tip = chainTip(chain)
+    if (!tip || tip.status !== "active") return undefined
+    return parseActorPolicy(tip.body)
+  }
+
+  /** Whether a name resolves, in this container, to a live
+   * agent_definition head carrying an adapter block — a registered
+   * actor, as opposed to an ordinary native definition. */
+  function isRegisteredActor(teamId: string, container: string, name: string): boolean {
+    const chain = selectTeamObjectChain.all(
+      teamId,
+      container,
+      "agent_definition",
+      name,
+    ) as TeamObjectRow[]
+    const tip = chainTip(chain)
+    if (!tip || tip.status !== "active") return false
+    try {
+      const metadata = JSON.parse(tip.metadata) as Record<string, unknown>
+      return parseAgentAdapter(metadata.adapter) !== undefined
+    } catch {
+      return false
+    }
+  }
+
+  /**
+   * The bot binding a listener request fires under (S-UNI5): an
+   * enabled bot in the listener's own container whose triggers bind
+   * this listener by name. Several bots may bind one listener; the
+   * earliest published live one wins, deterministically, so every
+   * runner sees the same binding. Workflow requests are not
+   * bot-bound in this slice: a workflow's run steps name their own
+   * agents, and a bot binding a workflow is composition metadata
+   * until a later slice gives it firing semantics.
+   */
+  function queueBotBinding(
+    row: ListenerRunRequestRow,
+    container: string,
+  ): ListenerBotBinding | undefined {
+    if (row.workflow_id) return undefined
+    const rows = db
+      .prepare(
+        `SELECT * FROM team_objects WHERE team_id = ? AND kind = 'bot' AND container = ?
+         ORDER BY created_at ASC, seq ASC`,
+      )
+      .all(row.team_id, container) as TeamObjectRow[]
+    const chains = new Map<string, TeamObjectRow[]>()
+    for (const botRow of rows) {
+      const chain = chains.get(botRow.name)
+      if (chain) chain.push(botRow)
+      else chains.set(botRow.name, [botRow])
+    }
+    for (const [name, chain] of chains) {
+      const tip = chainTip(chain)
+      if (!tip || tip.status !== "active") continue
+      const definition = parseBotDefinition(tip.body)
+      if (!definition || !definition.enabled) continue
+      if (!definition.triggers.some((t) => t.kind === "listener" && t.name === row.listener_name)) {
+        continue
+      }
+      return { name, agent: definition.agent, environment: definition.environment }
+    }
+    return undefined
+  }
+
+  /**
+   * Actor governance for one claim (S-UNI5): resolve the bot
+   * binding, then judge the run's EFFECTIVE actor — the bot's agent
+   * when a bot binds the listener, else the request target's own
+   * agent — against the container's actor policy. Only a name that
+   * resolves to a live registration is an actor the policy can deny:
+   * a native definition of the same name is not invocable as an
+   * actor at all, and policy governs actors. The metered cap is NOT
+   * judged here: the cap accounts from graded outcomes on the
+   * client that runs the work, which holds the records; the claim
+   * path holds none. Deny is the claim-time rule because the data
+   * it needs (policy + registrations) lives entirely in this store.
+   */
+  function queueActorGovernance(row: ListenerRunRequestRow): {
+    bot?: ListenerBotBinding
+    denied: boolean
+  } {
+    const container = queueContainer(row)
+    if (!container) return { denied: false }
+    const bot = queueBotBinding(row, container)
+    let targetAgent: string | undefined
+    try {
+      const target = JSON.parse(row.target) as Record<string, unknown>
+      if (typeof target.agent === "string" && target.agent) targetAgent = target.agent
+    } catch {
+      targetAgent = undefined
+    }
+    const effective = bot?.agent ?? targetAgent
+    if (!effective) return { ...(bot ? { bot } : {}), denied: false }
+    const policy = actorPolicyFor(row.team_id, container)
+    if (!policy || !actorPolicyDenial(policy, effective)) {
+      return { ...(bot ? { bot } : {}), denied: false }
+    }
+    if (!isRegisteredActor(row.team_id, container, effective)) {
+      return { ...(bot ? { bot } : {}), denied: false }
+    }
+    return { ...(bot ? { bot } : {}), denied: true }
+  }
+
   /** The team's webhook intake config from its settings row. */
   function teamWebhookConfig(teamId: string): TeamWebhookConfig | undefined {    const row = getSetting.get(`team_webhook:${teamId}`) as { value: string } | undefined
     if (!row) return undefined
@@ -3295,6 +3469,149 @@ export function openGatewayStore(filePath = ":memory:", opts?: { masterKey?: Buf
       setSetting.run(`listener_ceiling:${teamId}`, JSON.stringify(ceiling))
     },
 
+    /** A container's actor policy (S-UNI5), if the team has set one:
+     * the live head of the container's canonical `actor-policy`
+     * chain. This is a system read of the team's own governance —
+     * the claim path judges unattended runs by it regardless of
+     * which member's runner claims them. Member-facing reads of the
+     * policy object itself go through the ordinary object surfaces,
+     * ACL-filtered like everything else. */
+    getActorPolicy(teamId: string, container: string): ActorPolicy | undefined {
+      return actorPolicyFor(teamId, container)
+    },
+
+    /**
+     * The cross-actor run trail for the dashboard (S-UNI5, spec §9):
+     * one normalized row per run the gateway holds evidence of, from
+     * the two stores that record runs.
+     *
+     * - Graded outcomes (S-UNI2): an external run's verified/failed
+     *   outcome lands as a memory record carrying the actor, the
+     *   grade, and — when the driver reported them — the real cost
+     *   and token counts in metadata. Native runs' distilled outcomes
+     *   are the same two outcome kinds with no actor metadata, and
+     *   read as the native actor. Attested reports never land here:
+     *   they are local-only context by design (§4.4), so this trail
+     *   shows no attested row rather than dressing one up.
+     * - Unattended queue requests (listeners/workflows): the run's
+     *   target agent (or the agent of a bot binding its listener),
+     *   its lifecycle state, and the gateway-measured spend the
+     *   runner reported. Queue runs are not graded; their row says
+     *   so with a null grade instead of inventing one.
+     *
+     * Visibility follows the standing predicates: memory rows by the
+     * memory read predicate, queue rows by their container's
+     * effective access — a container the caller cannot read
+     * contributes no rows.
+     */
+    listTeamActorRuns(
+      teamId: string,
+      actor: { uid: string },
+      filters?: { container?: string; limit?: number },
+    ): TeamActorRunRow[] {
+      const limit = Math.min(200, Math.max(1, Math.floor(filters?.limit ?? 100)))
+      const runs: TeamActorRunRow[] = []
+      const entries = db
+        .prepare(
+          `SELECT * FROM team_memory_entries WHERE team_id = ? AND status != 'archived'
+             AND outcome IN ('tests_passed', 'check_failed')
+           ORDER BY created_at DESC, seq DESC LIMIT 500`,
+        )
+        .all(teamId) as TeamMemoryRow[]
+      for (const entry of entries) {
+        if (filters?.container && entry.container !== filters.container) continue
+        if (!teamMemoryVisibleTo(entry, actor)) continue
+        let metadata: Record<string, string> = {}
+        try {
+          metadata = JSON.parse(entry.metadata) as Record<string, string>
+        } catch {
+          metadata = {}
+        }
+        const external = typeof metadata.actor === "string" && metadata.actor.length > 0
+        const cost = metadata.cost_usd !== undefined ? Number(metadata.cost_usd) : Number.NaN
+        const inputTokens =
+          metadata.input_tokens !== undefined ? Number(metadata.input_tokens) : Number.NaN
+        const outputTokens =
+          metadata.output_tokens !== undefined ? Number(metadata.output_tokens) : Number.NaN
+        runs.push({
+          at: entry.created_at,
+          container: entry.container,
+          source: "graded",
+          actor: external ? (metadata.actor as string) : "native",
+          external,
+          grade:
+            metadata.grade === "verified" || metadata.grade === "failed"
+              ? metadata.grade
+              : entry.outcome === "tests_passed"
+                ? "verified"
+                : "failed",
+          state: null,
+          cost_usd: Number.isFinite(cost) ? cost : null,
+          input_tokens: Number.isFinite(inputTokens) ? inputTokens : null,
+          output_tokens: Number.isFinite(outputTokens) ? outputTokens : null,
+          spend_usd: null,
+          session_id: metadata.session_id ?? null,
+          author_user_id: entry.author_user_id,
+          label: null,
+        })
+      }
+      const sessionByRequest = new Map<string, string>()
+      const completions = db
+        .prepare(
+          `SELECT entry_id, detail FROM team_memory_audit
+           WHERE team_id = ? AND action = 'completed' AND kind IN ('listener', 'workflow')`,
+        )
+        .all(teamId) as { entry_id: string; detail: string | null }[]
+      for (const row of completions) {
+        if (!row.detail) continue
+        try {
+          const detail = JSON.parse(row.detail) as Record<string, unknown>
+          if (typeof detail.session_id === "string") {
+            sessionByRequest.set(row.entry_id, detail.session_id)
+          }
+        } catch {
+          // A completion without a readable detail contributes no session.
+        }
+      }
+      const requests = db
+        .prepare(
+          `SELECT * FROM listener_run_requests WHERE team_id = ?
+           ORDER BY created_at DESC LIMIT 500`,
+        )
+        .all(teamId) as ListenerRunRequestRow[]
+      for (const request of requests) {
+        const container = queueContainer(request) ?? ""
+        if (filters?.container && container !== filters.container) continue
+        if (containerAccessFor(teamId, container, actor.uid) === "none") continue
+        let targetAgent: string | undefined
+        try {
+          const target = JSON.parse(request.target) as Record<string, unknown>
+          if (typeof target.agent === "string" && target.agent) targetAgent = target.agent
+        } catch {
+          targetAgent = undefined
+        }
+        const bot = queueBotBinding(request, container)
+        const effective = bot?.agent ?? targetAgent
+        runs.push({
+          at: request.completed_at ?? request.created_at,
+          container,
+          source: request.workflow_id ? "workflow" : "listener",
+          actor: effective ?? "native",
+          external: effective ? isRegisteredActor(teamId, container, effective) : false,
+          grade: null,
+          state: request.state,
+          cost_usd: null,
+          input_tokens: null,
+          output_tokens: null,
+          spend_usd: request.spend_usd,
+          session_id: sessionByRequest.get(request.id) ?? null,
+          author_user_id: request.creator_user_id,
+          label: request.listener_name,
+        })
+      }
+      return runs.toSorted((a, b) => b.at - a.at).slice(0, limit)
+    },
+
     /** The team's webhook intake config, if intake was ever set up. */
     getTeamWebhookConfig(teamId: string): TeamWebhookConfig | undefined {
       return teamWebhookConfig(teamId)
@@ -3650,6 +3967,48 @@ export function openGatewayStore(filePath = ":memory:", opts?: { masterKey?: Buf
           }
           return
         }
+        const governance = queueActorGovernance(row)
+        if (governance.denied) {
+          // Actor policy denial (S-UNI5): a governance refusal,
+          // mechanical like liveness — the request dies here with
+          // its audit row and creator notification, and is never
+          // parked: no claim-time approval un-denies an actor.
+          refuseListenerRunRequest.run(now, input.teamId, row.id)
+          insertTeamMemoryAudit.run(
+            input.teamId,
+            queueAuditKind(row),
+            "gateway",
+            "refused_cap",
+            row.id,
+            "actor_denied",
+            now,
+          )
+          notify(
+            row.creator_uid,
+            row.workflow_id ? "workflow_run_refused" : "listener_request_refused",
+            {
+              request_id: row.id,
+              listener_id: row.listener_id,
+              listener_name: row.listener_name,
+              reason: "actor_denied",
+              ...(row.workflow_id
+                ? {
+                    workflow_id: row.workflow_id,
+                    workflow_name: row.workflow_name,
+                    execution_id: row.workflow_execution_id,
+                  }
+                : {}),
+            },
+          )
+          const execution = workflowExecutionFor(row)
+          if (execution) failWorkflowExecution(execution, "actor_denied", now)
+          result = {
+            status: "refused",
+            reason: "actor_denied",
+            request: selectListenerRunRequest.get(input.teamId, row.id) as ListenerRunRequestRow,
+          }
+          return
+        }
         const breach = listenerEnvelopeRefusal(row, now, row.approved_reason)
         if (breach) {
           parkListenerRunRequest.run(now, input.teamId, row.id)
@@ -3704,6 +4063,7 @@ export function openGatewayStore(filePath = ":memory:", opts?: { masterKey?: Buf
         result = {
           status: "claimed",
           request: selectListenerRunRequest.get(input.teamId, row.id) as ListenerRunRequestRow,
+          ...(governance.bot ? { bot: governance.bot } : {}),
         }
       })()
       if (!result) throw new Error("listener claim produced no result")

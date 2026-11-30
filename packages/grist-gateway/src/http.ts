@@ -44,6 +44,8 @@ import {
 import { parseWorkflowDefinition, workflowRunEnvelopes } from "./workflows.js"
 import { parseBotDefinition } from "./bots.js"
 import { parseAgentAdapter } from "./actors.js"
+import { ACTOR_POLICY_OBJECT_NAME, parseActorPolicy } from "./actor-policy.js"
+import type { ListenerBotBinding } from "./store.js"
 import { findSecretKind } from "./secrets-scan.js"
 import { canonicalApiKey } from "./codes.js"
 import { parseMasterKey } from "./provider-keys.js"
@@ -215,6 +217,8 @@ const TEAM_OBJECT_BODY_CAPS: Record<TeamObjectKind, number> = {
   code_map: 256 * 1024,
   // Bot definitions likewise (bot spec v1, S-BOT1).
   bot: 32 * 1024,
+  // Actor policy documents likewise (universal interface spec §9, S-UNI5).
+  actor_policy: 32 * 1024,
 }
 const TEAM_OBJECTS_PUSH_MAX_BYTES = 4 * 1024 * 1024
 const TEAM_OBJECT_NAME = /^[a-z0-9][a-z0-9._-]{0,63}$/
@@ -241,6 +245,7 @@ const TEAM_OBJECT_KINDS: readonly TeamObjectKind[] = [
   "workflow",
   "code_map",
   "bot",
+  "actor_policy",
 ]
 /**
  * Webhook intake (next-block spec §6.1): deliveries are capped at 1 MB
@@ -1425,6 +1430,13 @@ export function createGateway(opts: GatewayOptions = {}) {
       return fail("invalid_name", container)
     }
     const name = entry.name
+    if (kind === "actor_policy" && name !== ACTOR_POLICY_OBJECT_NAME) {
+      // One canonical policy chain per container (S-UNI5): a policy
+      // under any other name would be a second, competing governance
+      // document for the same container, so the kind admits exactly
+      // the one name every consumer reads.
+      return fail("invalid_policy_name", container)
+    }
     const body = entry.body
     if (typeof body !== "string" || body.length === 0) return fail("invalid_entry", container)
     if (new TextEncoder().encode(body).length > TEAM_OBJECT_BODY_CAPS[kind]) {
@@ -1481,7 +1493,9 @@ export function createGateway(opts: GatewayOptions = {}) {
                 ? codeMapSchemaError(body, metadata)
               : kind === "bot"
                 ? botSchemaError(body)
-                : listenerSchemaError(body)
+                : kind === "actor_policy"
+                  ? actorPolicySchemaError(body)
+                  : listenerSchemaError(body)
     if (schemaError) return fail(schemaError, container)
     return { ok: true, input: { id, kind, container, name, body, metadata, supersedes } }
   }
@@ -1557,6 +1571,27 @@ export function createGateway(opts: GatewayOptions = {}) {
         rows: rows.map((row) => publicTeamAuditRow(row, store.getAccount(row.actor_uid)?.user_id ?? null)),
         next_id: rows.length > 0 ? rows[rows.length - 1]!.id : sinceId,
       })
+    }
+
+    if (pathname === "/v1/team-objects/runs") {
+      // The cross-actor run trail (S-UNI5, spec §9): graded outcomes
+      // and unattended queue runs for the caller's team, normalized
+      // by the store into one row per run with its actor, grade and
+      // recorded cost/usage. Read-only like the audit trail (a
+      // connector key may read), the team derived from membership,
+      // and rows filtered by the caller's container access inside
+      // the store — a container the caller cannot read contributes
+      // nothing here either.
+      if (!mine) return json(200, { revoked: true, runs: [] })
+      if (!allowWindow(`teamaudit:${uid}`, limits.teamAudit.limit, limits.teamAudit.windowMs)) {
+        return json(429, { error: "too many audit reads — try again later" })
+      }
+      const body = await readJson(req)
+      const runs = store.listTeamActorRuns(mine.team.id, actor, {
+        container: typeof body?.container === "string" && body.container ? body.container : undefined,
+        limit: typeof body?.limit === "number" ? body.limit : undefined,
+      })
+      return json(200, { runs })
     }
 
     if (!mine) return json(409, { error: "not in a team" })
@@ -1831,6 +1866,29 @@ export function createGateway(opts: GatewayOptions = {}) {
               result: "rejected" as const,
               reason: "enabling_requires_account_auth",
             }
+          }
+        }
+        if (parsed.input.kind === "actor_policy") {
+          // Actor policy changes (S-UNI5) are governance changes, held
+          // to the ACL-grant bar (S-FS4a): the account holder's own
+          // credential — a delegated API key can propose content but
+          // never governance — acting as team owner or as a container
+          // admin. The store's push applies its container write rule
+          // underneath; this stricter check runs first so its reason
+          // is the one the author sees. The change itself is audited
+          // by the push, like every object write.
+          if (invite.keyId !== null) {
+            return {
+              id: parsed.input.id,
+              result: "rejected" as const,
+              reason: "policy_change_requires_account_auth",
+            }
+          }
+          if (
+            mine.membership.role !== "owner" &&
+            store.teamContainerAccess(mine.team.id, parsed.input.container, uid) !== "admin"
+          ) {
+            return { id: parsed.input.id, result: "rejected" as const, reason: "not_authorized" }
           }
         }
         const applied = store.pushTeamObject(mine.team.id, pushActor, parsed.input)
@@ -2108,7 +2166,7 @@ export function createGateway(opts: GatewayOptions = {}) {
         listenerId: typeof body?.listener_id === "string" ? body.listener_id : undefined,
         limit: typeof body?.limit === "number" ? body.limit : undefined,
       })
-      return json(200, { requests: rows.map(publicListenerRunRequest) })
+      return json(200, { requests: rows.map((row) => publicListenerRunRequest(row)) })
     }
     if (pathname === "/v1/listeners/requests/claim" || pathname === "/v1/listeners/requests/complete") {
       if (invite.keyKind === "connector") {
@@ -2167,7 +2225,10 @@ export function createGateway(opts: GatewayOptions = {}) {
             request: publicListenerRunRequest(result.request),
           })
         }
-        return json(200, { claimed: true, request: publicListenerRunRequest(result.request) })
+        return json(200, {
+          claimed: true,
+          request: publicListenerRunRequest(result.request, result.bot),
+        })
       }
       const spendUsd = body?.spend_usd
       if (typeof spendUsd !== "number" || !Number.isFinite(spendUsd) || spendUsd < 0 || spendUsd > 1_000_000) {
@@ -3023,6 +3084,18 @@ function botSchemaError(body: string): string | undefined {
 }
 
 /**
+ * Actor policy admission (universal interface spec §9, S-UNI5): the
+ * body is the governance document — allow/deny name lists and one
+ * metered cap, validated by the domain parser. Who may CHANGE a
+ * policy (the account holder, at owner/container-admin level) is
+ * enforced in the push handler against the store, like the ACL
+ * grants it parallels.
+ */
+function actorPolicySchemaError(body: string): string | undefined {
+  return parseActorPolicy(body) ? undefined : "invalid_schema"
+}
+
+/**
  * Plain text: no C0 control characters other than tab, newline, form
  * feed, and carriage return; no DEL; and no U+FFFD — the mark of binary
  * data forced through a UTF-8 decode.
@@ -3421,11 +3494,16 @@ function validWebhookSignature(secret: string, rawBody: string, header: string |
  * parsed, creator attribution by public user ID — firebase_uid never
  * leaves the server.
  */
-function publicListenerRunRequest(row: ListenerRunRequestRow) {
+function publicListenerRunRequest(row: ListenerRunRequestRow, bot?: ListenerBotBinding) {
   return {
     id: row.id,
     listener_id: row.listener_id,
     listener_name: row.listener_name,
+    // Bot binding (S-UNI5): present on a claim response when an
+    // enabled bot binds this request's listener — the run fires as
+    // the bot, with the bot's agent (through the actor spine when
+    // that agent is a registration) and the bot's environment.
+    ...(bot ? { bot } : {}),
     creator_user_id: row.creator_user_id,
     source: row.source,
     delivery_id: row.delivery_id,
