@@ -1909,7 +1909,7 @@ async function loadTeamMcp() {
           return `<article class="admin-row">
           <code>${escapeHtml(server.container)}/${escapeHtml(server.name)}</code>
           <span class="pill${server.configured ? "" : " pill-dim"}">${server.configured ? "configured" : "unconfigured"}</span>
-          <span>${escapeHtml(server.detail)}</span>
+          <span>${escapeHtml(server.note)}</span>
           ${changed.length ? `<span>description changed for ${changed.map((tool) => escapeHtml(tool.tool)).join(", ")}: calls paused at the team endpoint until acknowledged (POST /v1/mcp/servers/ack)</span>` : ""}
         </article>`
         })
