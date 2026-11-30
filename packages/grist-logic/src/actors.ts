@@ -395,6 +395,16 @@ export function parseCodexEvents(stdout: string): CodexResult {
       const outputTokens = usage ? finiteNumber(usage.output_tokens) : undefined
       if (inputTokens !== undefined) result.inputTokens = inputTokens
       if (outputTokens !== undefined) result.outputTokens = outputTokens
+      // A turn can also complete as failed: the completion then
+      // carries the error (the shape T3 Code's adapter grades in
+      // the app-server stream, where a usage-limit stop arrives as
+      // a failed turn/completed repeating the error sentence).
+      const turn = recordValue(event.turn)
+      const failure = recordValue(event.error) ?? recordValue(turn?.error)
+      if (failure || turn?.status === "failed") {
+        result.isError = true
+        if (typeof failure?.message === "string" && failure.message.length > 0) result.error = failure.message
+      }
       continue
     }
     if (event.type === "error") {

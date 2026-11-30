@@ -260,6 +260,29 @@ describe("parseCodexEvents", () => {
     })
   })
 
+  test("a turn that completes as failed carries its error on the completion", () => {
+    const stream = [
+      JSON.stringify({ type: "thread.started", thread_id: "thr_lim" }),
+      JSON.stringify({
+        type: "item.completed",
+        item: { id: "item_1", type: "agent_message", text: "partial answer" },
+      }),
+      JSON.stringify({
+        type: "turn.completed",
+        usage: { input_tokens: 500, cached_input_tokens: 400, output_tokens: 20, reasoning_output_tokens: 0 },
+        error: { message: "usage limit reached" },
+      }),
+    ].join("\n")
+    expect(parseCodexEvents(stream)).toEqual({
+      text: "partial answer",
+      externalSessionID: "thr_lim",
+      isError: true,
+      error: "usage limit reached",
+      inputTokens: 500,
+      outputTokens: 20,
+    })
+  })
+
   test("unknown events and malformed lines are skipped, never thrown", () => {
     const stream = [
       "not json at all",
