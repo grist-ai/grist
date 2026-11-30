@@ -577,6 +577,94 @@ export type InboxDecideResult =
   | { status: "not_pending"; state: InboxItemState }
   | { status: "not_found" }
 
+/**
+ * A run-scoped token for the team MCP endpoint (MCP/skills gateway
+ * spec §4.4, S-MCPG4): the gateway-side mirror of the local token
+ * store (logic mcp-tokens.ts). A hosted run holds one of these
+ * instead of a person's standing credential: scoped to one team,
+ * one container, one conversation and run where applicable, and a
+ * subset of the gateway tool surface (the six Grist tools plus any
+ * brokered names its minter granted), expiring at run end or after
+ * a short TTL, whichever comes first. Only the token's sha256 hash
+ * rests here; the value is shown exactly once, at mint.
+ */
+export type McpRunTokenRow = {
+  id: string
+  team_id: string
+  /** The account that minted the token: the run's owner. The run
+   * executes as this member (its inbox parks are their parks). */
+  minter_uid: string
+  minter_user_id: string | null
+  /** sha256 hex of the full token string. The token itself is never stored. */
+  hash: string
+  container: string
+  conversation_id: string | null
+  session_id: string | null
+  actor: string | null
+  /** JSON array of tool names the token may call. */
+  tools: string
+  created_at: number
+  expires_at: number
+  /** Set when the run ended or the token was revoked: dead from this moment. */
+  ended_at: number | null
+}
+
+/** A token record's liveness at a moment: live, or the reason it is dead. */
+export type McpRunTokenState = "live" | "expired" | "ended"
+
+/**
+ * One MCP audit row in the spec §6 shape, as the team endpoint
+ * stores and returns it: the same field names the local endpoint's
+ * trail carries (logic mcp-audit.ts), so one reader spans both.
+ * Argument bodies are never stored, only their hash and a redacted
+ * summary. `caller` names how the caller authenticated at the team
+ * endpoint: a run-scoped token, a delegated API key, or the account
+ * holder's own credential.
+ */
+export type GatewayMcpAuditRow = {
+  id: string
+  at: number
+  caller: "token" | "api_key" | "account"
+  token_id?: string
+  actor?: string
+  run_id?: string
+  conversation_id?: string
+  container?: string
+  tool: string
+  server: string
+  effects_class: string
+  args_hash: string
+  args_summary: string
+  status: "ok" | "error" | "refused"
+  error?: string
+  duration_ms: number
+}
+
+/**
+ * A hosted outcome proposal the gateway graded attested (S-MCPG4):
+ * the reporting actor's own words, stored as context with its
+ * provenance, in a store of its own. Attested reports never enter
+ * team memory, so recall can never serve one as a verified lesson;
+ * the gateway holds no git state and no check runner for a hosted
+ * caller's machine, so attested is the only grade a hosted success
+ * report can land. Failures do not land here: they are recorded at
+ * full strength as team memory, like every failure.
+ */
+export type McpAttestedOutcomeRow = {
+  id: string
+  team_id: string
+  container: string
+  /** The account the proposal is attributed to (the token's minter,
+   * or the standing-key account holder). */
+  author_uid: string
+  author_user_id: string | null
+  /** The reporting actor's name, where the caller named one. */
+  actor: string | null
+  content: string
+  session_id: string | null
+  created_at: number
+}
+
 export type CliLoginRow = {
   device_code: string
   user_code: string
@@ -907,6 +995,34 @@ export function openGatewayStore(filePath = ":memory:", opts?: { masterKey?: Buf
     );
     CREATE INDEX IF NOT EXISTS inbox_items_team_state
       ON inbox_items(team_id, state, created_at);
+    CREATE TABLE IF NOT EXISTS mcp_run_tokens (
+      id TEXT PRIMARY KEY,
+      team_id TEXT NOT NULL,
+      minter_uid TEXT NOT NULL,
+      minter_user_id TEXT,
+      hash TEXT NOT NULL UNIQUE,
+      container TEXT NOT NULL,
+      conversation_id TEXT,
+      session_id TEXT,
+      actor TEXT,
+      tools TEXT NOT NULL DEFAULT '[]',
+      created_at INTEGER NOT NULL,
+      expires_at INTEGER NOT NULL,
+      ended_at INTEGER
+    );
+    CREATE INDEX IF NOT EXISTS mcp_run_tokens_team ON mcp_run_tokens(team_id, created_at);
+    CREATE TABLE IF NOT EXISTS mcp_attested_outcomes (
+      id TEXT PRIMARY KEY,
+      team_id TEXT NOT NULL,
+      container TEXT NOT NULL,
+      author_uid TEXT NOT NULL,
+      author_user_id TEXT,
+      actor TEXT,
+      content TEXT NOT NULL,
+      session_id TEXT,
+      created_at INTEGER NOT NULL
+    );
+    CREATE INDEX IF NOT EXISTS mcp_attested_team ON mcp_attested_outcomes(team_id, created_at);
     CREATE TABLE IF NOT EXISTS workflow_executions (
       id TEXT PRIMARY KEY,
       team_id TEXT NOT NULL,
@@ -3581,6 +3697,176 @@ export function openGatewayStore(filePath = ":memory:", opts?: { masterKey?: Buf
     },
 
     /**
+     * Mint a run-scoped token for the team MCP endpoint (S-MCPG4).
+     * The caller supplies the token's hash: the value itself exists
+     * only in the mint response and the run's configuration, never
+     * in this store.
+     */
+    createMcpRunToken(input: {
+      teamId: string
+      minterUid: string
+      minterUserId: string | null
+      hash: string
+      container: string
+      conversationId?: string
+      sessionId?: string
+      actor?: string
+      tools: string[]
+      ttlMs: number
+      now?: number
+    }): McpRunTokenRow {
+      const now = input.now ?? Date.now()
+      const id = `mrt_${crypto.randomUUID()}`
+      db.prepare(
+        `INSERT INTO mcp_run_tokens (id, team_id, minter_uid, minter_user_id, hash, container, conversation_id, session_id, actor, tools, created_at, expires_at, ended_at)
+         VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, NULL)`,
+      ).run(
+        id,
+        input.teamId,
+        input.minterUid,
+        input.minterUserId,
+        input.hash,
+        input.container,
+        input.conversationId ?? null,
+        input.sessionId ?? null,
+        input.actor ?? null,
+        JSON.stringify(input.tools),
+        now,
+        now + input.ttlMs,
+      )
+      return db.prepare(`SELECT * FROM mcp_run_tokens WHERE id = ?`).get(id) as McpRunTokenRow
+    },
+
+    /** One token by its value's hash (verification is by hash; the
+     * presented value is never stored or logged). */
+    mcpRunTokenByHash(hash: string): McpRunTokenRow | undefined {
+      return db.prepare(`SELECT * FROM mcp_run_tokens WHERE hash = ?`).get(hash) as
+        | McpRunTokenRow
+        | undefined
+    },
+
+    /** One token by id, tenancy-scoped. */
+    getMcpRunToken(teamId: string, id: string): McpRunTokenRow | undefined {
+      return db.prepare(`SELECT * FROM mcp_run_tokens WHERE team_id = ? AND id = ?`).get(teamId, id) as
+        | McpRunTokenRow
+        | undefined
+    },
+
+    /** A team's run tokens, newest first. Hashes never leave the store:
+     * callers project the rows into scope/state views themselves. */
+    listMcpRunTokens(teamId: string, limit = 100): McpRunTokenRow[] {
+      const bounded = Math.min(200, Math.max(1, Math.floor(limit)))
+      return db
+        .prepare(`SELECT * FROM mcp_run_tokens WHERE team_id = ? ORDER BY created_at DESC LIMIT ?`)
+        .all(teamId, bounded) as McpRunTokenRow[]
+    },
+
+    /**
+     * End a token: run end or revocation. The token is dead from
+     * this moment even inside its TTL, including for a session that
+     * is already open (the endpoint re-verifies on every request).
+     * Returns false when no live token has the id.
+     */
+    endMcpRunToken(teamId: string, id: string, now = Date.now()): boolean {
+      const result = db
+        .prepare(
+          `UPDATE mcp_run_tokens SET ended_at = ? WHERE team_id = ? AND id = ? AND ended_at IS NULL`,
+        )
+        .run(now, teamId, id)
+      return result.changes > 0
+    },
+
+    /**
+     * Write one MCP audit row (spec §6) into the unified audit
+     * trail: kind `mcp` beside memory, objects, listeners and the
+     * inbox, so one view spans native runs, external adapter runs
+     * and bare MCP connections. The row's §6 fields ride in the
+     * trail's detail as JSON (the trail's facts-only discipline:
+     * argument hashes and redacted summaries, never bodies). The
+     * trail's actor is the account the call is attributed to (a
+     * token's minter, or the standing-key account holder).
+     */
+    recordMcpAuditRow(input: {
+      teamId: string
+      actorUid: string
+      row: Omit<GatewayMcpAuditRow, "id" | "at"> & { at?: number }
+    }): void {
+      const { at, ...fields } = input.row
+      insertTeamMemoryAudit.run(
+        input.teamId,
+        "mcp",
+        input.actorUid,
+        fields.tool,
+        fields.token_id ?? fields.run_id ?? "",
+        JSON.stringify(fields),
+        at ?? Date.now(),
+      )
+    },
+
+    /** The team's MCP audit rows, newest first, in the §6 shape. */
+    listMcpAuditRows(teamId: string, limit = 100): GatewayMcpAuditRow[] {
+      const bounded = Math.min(500, Math.max(1, Math.floor(limit)))
+      const rows = db
+        .prepare(
+          `SELECT id, entry_id, detail, at FROM team_memory_audit
+           WHERE team_id = ? AND kind = 'mcp' ORDER BY id DESC LIMIT ?`,
+        )
+        .all(teamId, bounded) as { id: number; entry_id: string; detail: string | null; at: number }[]
+      const parsed: GatewayMcpAuditRow[] = []
+      for (const row of rows) {
+        if (!row.detail) continue
+        try {
+          const fields = JSON.parse(row.detail) as Omit<GatewayMcpAuditRow, "id" | "at">
+          if (typeof fields.tool !== "string") continue
+          parsed.push({ ...fields, id: String(row.id), at: row.at })
+        } catch {
+          // A malformed detail contributes no row, like the trail's other readers.
+        }
+      }
+      return parsed
+    },
+
+    /** Record one attested outcome proposal (S-MCPG4 grading: a
+     * hosted success report the gateway cannot independently check). */
+    recordAttestedOutcome(input: {
+      teamId: string
+      container: string
+      authorUid: string
+      authorUserId: string | null
+      actor?: string
+      content: string
+      sessionId?: string
+      now?: number
+    }): McpAttestedOutcomeRow {
+      const id = `att_${crypto.randomUUID()}`
+      db.prepare(
+        `INSERT INTO mcp_attested_outcomes (id, team_id, container, author_uid, author_user_id, actor, content, session_id, created_at)
+         VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+      ).run(
+        id,
+        input.teamId,
+        input.container,
+        input.authorUid,
+        input.authorUserId,
+        input.actor ?? null,
+        input.content,
+        input.sessionId ?? null,
+        input.now ?? Date.now(),
+      )
+      return db.prepare(`SELECT * FROM mcp_attested_outcomes WHERE id = ?`).get(id) as McpAttestedOutcomeRow
+    },
+
+    /** A team's attested outcome proposals, newest first. */
+    listAttestedOutcomes(teamId: string, limit = 50): McpAttestedOutcomeRow[] {
+      const bounded = Math.min(200, Math.max(1, Math.floor(limit)))
+      return db
+        .prepare(
+          `SELECT * FROM mcp_attested_outcomes WHERE team_id = ? ORDER BY created_at DESC LIMIT ?`,
+        )
+        .all(teamId, bounded) as McpAttestedOutcomeRow[]
+    },
+
+    /**
      * The cross-actor run trail for the dashboard (S-UNI5, spec §9):
      * one normalized row per run the gateway holds evidence of, from
      * the two stores that record runs.
@@ -4373,6 +4659,10 @@ export function openGatewayStore(filePath = ":memory:", opts?: { masterKey?: Buf
       requestId: string | null
       sessionId: string | null
       question: string
+      /** Structured facts for the decision (S-MCPG4 parks carry the
+       * brokered call's server, tool, effects class and argument
+       * hash). Null for the plain question parks that predate it. */
+      detail?: Record<string, unknown> | null
       actorUid: string
       ttlMs: number
       now?: number
@@ -4389,7 +4679,7 @@ export function openGatewayStore(filePath = ":memory:", opts?: { masterKey?: Buf
           requestId: input.requestId,
           sessionId: input.sessionId,
           question: input.question,
-          detail: null,
+          detail: input.detail ?? null,
           actorUid: input.actorUid,
           expiresAt: now + input.ttlMs,
           now,
