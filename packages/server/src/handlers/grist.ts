@@ -70,9 +70,15 @@ export const GristHandler = HttpApiBuilder.group(Api, "server.grist", (handlers)
               // native session carries none, and none is shown.
               const info = yield* Effect.option(sessionService.get(sessionID))
               const actorValue = info._tag === "Some" ? info.value.metadata?.actor : undefined
+              // Outcome grade (S-UNI2): an external run's session
+              // carries its §4.4 grade in metadata, read back here
+              // exactly like the actor name. Anything outside the
+              // three grades is not a grade and is not shown.
+              const gradeValue = info._tag === "Some" ? info.value.metadata?.outcome_grade : undefined
               return {
                 sessionID,
                 actor: typeof actorValue === "string" && actorValue ? actorValue : undefined,
+                outcomeGrade: (["verified", "attested", "failed"] as const).find((grade) => grade === gradeValue),
                 messages,
               }
             }),

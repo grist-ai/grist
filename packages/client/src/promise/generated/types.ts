@@ -409,6 +409,7 @@ export type GristPostedItem = {
   kind: "user" | "message" | "outcome" | "question" | "files" | "lifecycle"
   text?: string
   status?: "succeeded" | "failed" | "interrupted"
+  grade?: "verified" | "attested" | "failed"
   files?: Array<string>
   event?: string
   reason?: string
