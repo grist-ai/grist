@@ -24,14 +24,28 @@ OpenCode plugin (`@grist-ai/plugin`) baked into the `grist` binary, so every
 session loads the Jev confidence gate, the doctrine injector, and the
 control-plane hooks with zero user config.
 
-What makes it different is what's wrapped around that loop: a **Jev confidence
-gate** that routes every task to the cheapest capable model rung; **doctrine**
-injected into session context; **escalate-only model switching** mid-run;
-**SoL-Pi** token cuts (packed tool output, fused edit+verify); a **verified
-memory** and **code map** that brief every session on your codebase; and
-**BYOK economics** — inference bills to your provider account (OpenRouter,
-Vercel AI Gateway, or any OpenAI-compatible endpoint) with zero markup. Grist
-never holds your inference budget.
+What makes it different is what's wrapped around that loop: a **verified
+memory** that stores only outcomes proven by your repo's own checks and
+recalls them in every later session; a **code map** that briefs the agent on
+your codebase; a **Jev confidence gate** that routes every task to the
+cheapest capable model rung; **doctrine** injected into session context;
+**escalate-only model switching** mid-run; **SoL-Pi** token cuts (packed tool
+output, fused edit+verify); and **BYOK economics**: inference bills to your
+provider account (OpenRouter, Vercel AI Gateway, or any OpenAI-compatible
+endpoint) with zero markup. Grist never holds your inference budget.
+
+Grist is also a layer under the coding agents you already use. Register
+Claude Code, Codex, OpenCode, Hermes, or OpenClaw as an **actor** and Grist
+drives it in the same conversations, then grades its work itself: an outcome
+is **verified** only when Grist re-runs the repo's checks over a real diff,
+**attested** when the agent merely reported it (kept in a separate store,
+never served as verified), and a **failed** outcome is recorded at full
+strength so no actor retries it. When work switches actors, a handoff packet
+travels with it: the goal, the decisions, the artifacts, the code map, the
+recalled memory, and the failed approaches to avoid. The same memory and
+skills are served to any MCP client through `grist mcp serve`, locally or
+from the team endpoint on the gateway, under run-scoped tokens that die when
+the run ends.
 
 **Docs:** [gristcode.tech/docs](https://gristcode.tech/docs) — every concept explained:
 the [gate](https://gristcode.tech/docs/gate), the
@@ -42,7 +56,9 @@ the [gate](https://gristcode.tech/docs/gate), the
 [Dreaming](https://gristcode.tech/docs/dreaming), the
 [code map](https://gristcode.tech/docs/codemap), the
 [desktop app](https://gristcode.tech/docs/desktop), and
-[enterprise](https://gristcode.tech/docs/enterprise).
+[enterprise](https://gristcode.tech/docs/enterprise), the
+[actors](https://gristcode.tech/docs/actors), and the
+[MCP gateway](https://gristcode.tech/docs/mcp).
 
 ## New in v2
 
@@ -67,7 +83,59 @@ plugin (now tracking upstream v2.0.32). What changed:
 
 ## What's new
 
-Latest release: **0.1.19** (CLI + desktop, October 2026).
+Latest release: **0.1.27** (CLI + desktop, November 2026).
+
+- **Universal interface: actors** — the coding agents you already use
+  (Claude Code, Codex, OpenCode, Hermes, OpenClaw) register as agent
+  definitions and run under Grist: `grist actors detect`, `grist run
+  --actor <name>`. Their runs land in the same conversations, and Grist
+  grades every outcome itself: verified (its own re-run of the repo's
+  checks passed over a real diff), attested (agent-reported, stored
+  separately, never served as verified), or failed (recorded at full
+  strength). A handoff packet carries the goal, decisions, artifacts,
+  code map, recalled memory, and failed approaches when work switches
+  actors. Gate v2 routes between actors as well as rungs, by eligibility,
+  verified track record, then cost class, and records each decision with
+  a one-line reason. Team actor policy can deny an actor outright and
+  cap metered spend.
+- **MCP gateway** — `grist mcp serve` exposes skills (at pinned,
+  access-filtered versions), verified memory recall, failed approaches,
+  the code map, filesystem reads, outcome proposals (graded by Grist,
+  never self-certified), and inbox parking over MCP, from a local
+  endpoint and from a team endpoint on the gateway. Callers authenticate
+  with run-scoped tokens scoped to one container and one run, dead when
+  the run ends. Upstream MCP servers are brokered under the same
+  surface: registrations hold credential names only, undeclared tools
+  are classified conservatively, a changed tool description pauses that
+  tool until a human acknowledges it, and cross-boundary calls park in
+  the approvals inbox instead of executing.
+- **Team memory** — verified outcomes sync across the team: one person's
+  proven fix is recalled by everyone's agent, with attribution (who
+  verified it, when). Sync is opt-in per repo.
+- **The agent filesystem, governed** — skills, agent definitions, and
+  artifacts live in a versioned team filesystem, now with per-container
+  access control (grants narrow, never widen), a full audit export
+  (`grist team-objects export`), code maps shared as team objects, and
+  version branching for skills, definitions, and artifacts, so a variant
+  can be pinned per repo while the main line moves on.
+- **Workflows, listeners, and bots** — team objects that start work:
+  workflows chain runs, listeners fire runs from signed webhooks (CI
+  failures, repo events) inside hard spend envelopes, and bots bind an
+  agent to standing instructions and triggers.
+- **Conversations and the approvals inbox** — work is a thread of
+  sessions, not a pile of transcripts. Actions that cross a boundary
+  (sending, deploying, spending past an envelope, writing outside the
+  environment) park in the inbox for a human decision instead of
+  executing, and undecided parks expire closed.
+- **Environment checkpoints and parallel attempts** — runs can snapshot
+  their environment and restore it hash-verified, and `grist run
+  --attempts` tries a task several ways at once: only the attempt whose
+  checks pass lands, and the losers' failed approaches are remembered.
+- **Context compression** — long sessions compress by content type, so
+  useful context survives and bulk shrinks; small error reports stay
+  exempt, because they are often the part that matters.
+
+Earlier improvements:
 
 - **Verified memory** — sessions record only verified outcomes (tests
   passed, you approved, you corrected, observed check failures) and recall
@@ -80,22 +148,17 @@ Latest release: **0.1.19** (CLI + desktop, October 2026).
   landmarks.
 - **Failure mining + Dreaming** — repeated failure signatures are distilled
   into negative memories deterministically (no LLM in the loop); a Dreaming
-  pass curates memory — merging near-duplicates, archiving decayed records,
-  superseding traps retired by newer successes — with every change a Git
+  pass curates memory, merging near-duplicates, archiving decayed records,
+  and retiring traps superseded by newer successes, with every change a Git
   commit on an audit trail. Gate calibration proposes bounded threshold
   steps from joined run evidence.
 - **Desktop app** — a supervision sidebar with per-thread cost and status,
   a worktree per thread on its own auto-named branch, a review pane with
   per-hunk accept/revert and commit, scheduled automations whose output
   lands in a review queue (nothing merges itself), and the memory browser
-  and code-map card built in. Settings is a Grist sign-in — no provider or
-  model pickers anywhere. [Download for macOS](https://gristcode.tech/download/grist-desktop-mac-arm64.dmg).
-- **Website + docs** — grist.lol rebuilt: a new landing and full concept
-  docs at [gristcode.tech/docs](https://gristcode.tech/docs).
-
-Earlier improvements:
-
-- **Specialist subagents** — the gate now delegates to named specialists
+  and code-map card built in. Settings is a Grist sign-in, with no provider
+  or model pickers anywhere. [Download for macOS](https://gristcode.tech/download/grist-desktop-mac-arm64.dmg).
+- **Specialist subagents** — the gate delegates to named specialists
   (`grist-explore`, `grist-plan`, `grist-review`, `grist-verify`) that run
   *within* the assigned rung. Decomposition happens inside the rung, so
   subagents can only shed cost, never gain it. Each specialist ships with
