@@ -214,7 +214,12 @@ export function parseClaudeResult(stdout: string): ClaudeResult {
   }
 }
 
-export type ClaudeActorRun = {
+/**
+ * The settled outcome of one external actor run, shared by every
+ * driver runner: the CLI spine records this shape as a session, so
+ * all drivers report through it identically.
+ */
+export type ActorRun = {
   status: "succeeded" | "failed" | "unavailable" | "interrupted"
   text: string
   externalSessionID?: string
@@ -224,27 +229,31 @@ export type ClaudeActorRun = {
   error?: string
 }
 
+export type ClaudeActorRun = ActorRun
+
+type ActorProcessOutcome = {
+  code: number | null
+  stdout: string
+  stderr: string
+  aborted: boolean
+  spawnError?: Error
+}
+
 /**
- * The claude_code adapter spine (UNI spec §5, local process
- * transport): spawn the Claude Code CLI non-interactively, parse its
- * structured result, and grade the exit honestly. SIGTERM-on-abort
- * is the contract's Cancel operation — an aborted signal kills the
- * child and the run reports "interrupted".
+ * Spawn one driver CLI and collect its output under the adapter
+ * contract's process discipline: the child runs in the target
+ * directory, an abort sends SIGTERM (the contract's Cancel
+ * operation), and a spawn failure is reported back rather than
+ * thrown, so the runner can grade it as "unavailable".
  */
-export function runClaudeActor(input: {
-  adapter: AgentAdapter
-  prompt: string
+function spawnActorProcess(input: {
+  command: string
+  args: string[]
   directory: string
   signal?: AbortSignal
-}): Promise<ClaudeActorRun> {
-  const command = input.adapter.command ?? "claude"
-  if (input.signal?.aborted) {
-    return Promise.resolve({ status: "interrupted", text: "", error: "aborted before start" })
-  }
-  return new Promise<ClaudeActorRun>((resolve) => {
-    const child = spawn(command, ["-p", input.prompt, "--output-format", "json"], {
-      cwd: input.directory,
-    })
+}): Promise<ActorProcessOutcome> {
+  return new Promise<ActorProcessOutcome>((resolve) => {
+    const child = spawn(input.command, input.args, { cwd: input.directory })
     const stdoutChunks: Buffer[] = []
     const stderrChunks: Buffer[] = []
     let settled = false
@@ -255,11 +264,11 @@ export function runClaudeActor(input: {
       child.kill("SIGTERM")
     }
     input.signal?.addEventListener("abort", onAbort, { once: true })
-    const settle = (run: ClaudeActorRun) => {
+    const settle = (outcome: ActorProcessOutcome) => {
       if (settled) return
       settled = true
       input.signal?.removeEventListener("abort", onAbort)
-      resolve(run)
+      resolve(outcome)
     }
     child.stdout?.on("data", (chunk: Buffer) => stdoutChunks.push(chunk))
     child.stderr?.on("data", (chunk: Buffer) => stderrChunks.push(chunk))
@@ -267,43 +276,192 @@ export function runClaudeActor(input: {
       spawnError = error
     })
     child.on("close", (code) => {
-      const stdout = Buffer.concat(stdoutChunks).toString("utf-8")
-      const stderr = Buffer.concat(stderrChunks).toString("utf-8")
-      if (aborted) {
-        settle({ status: "interrupted", text: stdout.trim(), error: "interrupted" })
-        return
-      }
-      if (spawnError) {
-        settle({
-          status: "unavailable",
-          text: "",
-          error: `${command}: ${spawnError.message}`,
-        })
-        return
-      }
-      const parsed = parseClaudeResult(stdout)
-      if (code !== 0 || parsed.isError) {
-        settle({
-          status: "failed",
-          text: parsed.text ? parsed.text : stderr.trim().slice(-1000),
-          ...(parsed.externalSessionID ? { externalSessionID: parsed.externalSessionID } : {}),
-          ...(parsed.costUSD !== undefined ? { costUSD: parsed.costUSD } : {}),
-          ...(parsed.inputTokens !== undefined ? { inputTokens: parsed.inputTokens } : {}),
-          ...(parsed.outputTokens !== undefined ? { outputTokens: parsed.outputTokens } : {}),
-          error: parsed.isError ? "claude reported an error result" : `exit code ${code ?? "unknown"}`,
-        })
-        return
-      }
       settle({
-        status: "succeeded",
-        text: parsed.text,
-        ...(parsed.externalSessionID ? { externalSessionID: parsed.externalSessionID } : {}),
-        ...(parsed.costUSD !== undefined ? { costUSD: parsed.costUSD } : {}),
-        ...(parsed.inputTokens !== undefined ? { inputTokens: parsed.inputTokens } : {}),
-        ...(parsed.outputTokens !== undefined ? { outputTokens: parsed.outputTokens } : {}),
+        code,
+        stdout: Buffer.concat(stdoutChunks).toString("utf-8"),
+        stderr: Buffer.concat(stderrChunks).toString("utf-8"),
+        aborted,
+        ...(spawnError ? { spawnError } : {}),
       })
     })
   })
+}
+
+/**
+ * The claude_code adapter spine (UNI spec §5, local process
+ * transport): spawn the Claude Code CLI non-interactively, parse its
+ * structured result, and grade the exit honestly.
+ */
+export async function runClaudeActor(input: {
+  adapter: AgentAdapter
+  prompt: string
+  directory: string
+  signal?: AbortSignal
+}): Promise<ClaudeActorRun> {
+  const command = input.adapter.command ?? "claude"
+  if (input.signal?.aborted) {
+    return { status: "interrupted", text: "", error: "aborted before start" }
+  }
+  const outcome = await spawnActorProcess({
+    command,
+    args: ["-p", input.prompt, "--output-format", "json"],
+    directory: input.directory,
+    signal: input.signal,
+  })
+  if (outcome.aborted) {
+    return { status: "interrupted", text: outcome.stdout.trim(), error: "interrupted" }
+  }
+  if (outcome.spawnError) {
+    return { status: "unavailable", text: "", error: `${command}: ${outcome.spawnError.message}` }
+  }
+  const parsed = parseClaudeResult(outcome.stdout)
+  if (outcome.code !== 0 || parsed.isError) {
+    return {
+      status: "failed",
+      text: parsed.text ? parsed.text : outcome.stderr.trim().slice(-1000),
+      ...(parsed.externalSessionID ? { externalSessionID: parsed.externalSessionID } : {}),
+      ...(parsed.costUSD !== undefined ? { costUSD: parsed.costUSD } : {}),
+      ...(parsed.inputTokens !== undefined ? { inputTokens: parsed.inputTokens } : {}),
+      ...(parsed.outputTokens !== undefined ? { outputTokens: parsed.outputTokens } : {}),
+      error: parsed.isError ? "claude reported an error result" : `exit code ${outcome.code ?? "unknown"}`,
+    }
+  }
+  return {
+    status: "succeeded",
+    text: parsed.text,
+    ...(parsed.externalSessionID ? { externalSessionID: parsed.externalSessionID } : {}),
+    ...(parsed.costUSD !== undefined ? { costUSD: parsed.costUSD } : {}),
+    ...(parsed.inputTokens !== undefined ? { inputTokens: parsed.inputTokens } : {}),
+    ...(parsed.outputTokens !== undefined ? { outputTokens: parsed.outputTokens } : {}),
+  }
+}
+
+export type CodexResult = {
+  text: string
+  externalSessionID?: string
+  isError: boolean
+  error?: string
+  inputTokens?: number
+  outputTokens?: number
+}
+
+/**
+ * Parse the `codex exec --json` event stream (JSONL, one event per
+ * line). The events that carry run facts:
+ *
+ * - `thread.started` names the thread in `thread_id`: the external
+ *   session id.
+ * - `item.completed` with an `agent_message` item carries agent
+ *   output in `text`. A turn can report several (commentary, then
+ *   the final answer); the last one is the turn's answer, matching
+ *   what the CLI itself treats as the last message.
+ * - `turn.completed` reports `usage` token counts.
+ * - `error` (with `message`) and `turn.failed` (with
+ *   `error.message`) mark the run failed.
+ *
+ * Unknown event types and malformed lines are skipped, never
+ * thrown: the stream is another program's output, and a line this
+ * parser does not understand must not sink the facts it does.
+ */
+export function parseCodexEvents(stdout: string): CodexResult {
+  const result: CodexResult = { text: "", isError: false }
+  for (const line of stdout.split("\n")) {
+    const trimmed = line.trim()
+    if (!trimmed) continue
+    let parsed: unknown
+    try {
+      parsed = JSON.parse(trimmed)
+    } catch {
+      continue
+    }
+    const event = recordValue(parsed)
+    if (!event) continue
+    if (event.type === "thread.started") {
+      if (typeof event.thread_id === "string" && event.thread_id.length > 0) {
+        result.externalSessionID = event.thread_id
+      }
+      continue
+    }
+    if (event.type === "item.completed") {
+      const item = recordValue(event.item)
+      if (item?.type === "agent_message" && typeof item.text === "string") {
+        result.text = item.text
+      }
+      continue
+    }
+    if (event.type === "turn.completed") {
+      const usage = recordValue(event.usage)
+      const inputTokens = usage ? finiteNumber(usage.input_tokens) : undefined
+      const outputTokens = usage ? finiteNumber(usage.output_tokens) : undefined
+      if (inputTokens !== undefined) result.inputTokens = inputTokens
+      if (outputTokens !== undefined) result.outputTokens = outputTokens
+      continue
+    }
+    if (event.type === "error") {
+      result.isError = true
+      if (typeof event.message === "string" && event.message.length > 0) result.error = event.message
+      continue
+    }
+    if (event.type === "turn.failed") {
+      result.isError = true
+      const error = recordValue(event.error)
+      if (typeof error?.message === "string" && error.message.length > 0) result.error = error.message
+      continue
+    }
+  }
+  return result
+}
+
+export type CodexActorRun = ActorRun
+
+/**
+ * The codex adapter spine (UNI spec §5, local process transport):
+ * spawn `codex exec --json`, fold its event stream into the shared
+ * run shape, and grade the exit honestly. Codex reports token
+ * counts, not a dollar cost, so cost stays absent rather than
+ * invented. Process discipline is the shared one: target directory,
+ * SIGTERM on abort, spawn failure graded "unavailable".
+ */
+export async function runCodexActor(input: {
+  adapter: AgentAdapter
+  prompt: string
+  directory: string
+  signal?: AbortSignal
+}): Promise<CodexActorRun> {
+  const command = input.adapter.command ?? "codex"
+  if (input.signal?.aborted) {
+    return { status: "interrupted", text: "", error: "aborted before start" }
+  }
+  const outcome = await spawnActorProcess({
+    command,
+    args: ["exec", "--json", input.prompt],
+    directory: input.directory,
+    signal: input.signal,
+  })
+  if (outcome.aborted) {
+    return { status: "interrupted", text: outcome.stdout.trim(), error: "interrupted" }
+  }
+  if (outcome.spawnError) {
+    return { status: "unavailable", text: "", error: `${command}: ${outcome.spawnError.message}` }
+  }
+  const parsed = parseCodexEvents(outcome.stdout)
+  if (outcome.code !== 0 || parsed.isError) {
+    return {
+      status: "failed",
+      text: parsed.text ? parsed.text : outcome.stderr.trim().slice(-1000),
+      ...(parsed.externalSessionID ? { externalSessionID: parsed.externalSessionID } : {}),
+      ...(parsed.inputTokens !== undefined ? { inputTokens: parsed.inputTokens } : {}),
+      ...(parsed.outputTokens !== undefined ? { outputTokens: parsed.outputTokens } : {}),
+      error: parsed.error ?? `exit code ${outcome.code ?? "unknown"}`,
+    }
+  }
+  return {
+    status: "succeeded",
+    text: parsed.text,
+    ...(parsed.externalSessionID ? { externalSessionID: parsed.externalSessionID } : {}),
+    ...(parsed.inputTokens !== undefined ? { inputTokens: parsed.inputTokens } : {}),
+    ...(parsed.outputTokens !== undefined ? { outputTokens: parsed.outputTokens } : {}),
+  }
 }
 
 /**
