@@ -85,9 +85,9 @@ plugin (now tracking upstream v2.0.32). What changed:
 
 Latest release: **0.1.27** (CLI + desktop, November 2026).
 
-- **Universal interface: actors** — the coding agents you already use
-  (Claude Code, Codex, OpenCode, Hermes, OpenClaw) register as agent
-  definitions and run under Grist: `grist actors detect`, `grist run
+- **Universal interface**: the coding agents you already use
+  (Claude Code, Codex, OpenCode, Hermes, OpenClaw) register as actors,
+  agent definitions that run under Grist: `grist actors detect`, `grist run
   --actor <name>`. Their runs land in the same conversations, and Grist
   grades every outcome itself: verified (its own re-run of the repo's
   checks passed over a real diff), attested (agent-reported, stored
@@ -98,7 +98,7 @@ Latest release: **0.1.27** (CLI + desktop, November 2026).
   verified track record, then cost class, and records each decision with
   a one-line reason. Team actor policy can deny an actor outright and
   cap metered spend.
-- **MCP gateway** — `grist mcp serve` exposes skills (at pinned,
+- **MCP gateway**: `grist mcp serve` exposes skills (at pinned,
   access-filtered versions), verified memory recall, failed approaches,
   the code map, filesystem reads, outcome proposals (graded by Grist,
   never self-certified), and inbox parking over MCP, from a local
@@ -109,68 +109,68 @@ Latest release: **0.1.27** (CLI + desktop, November 2026).
   are classified conservatively, a changed tool description pauses that
   tool until a human acknowledges it, and cross-boundary calls park in
   the approvals inbox instead of executing.
-- **Team memory** — verified outcomes sync across the team: one person's
+- **Team memory**: verified outcomes sync across the team: one person's
   proven fix is recalled by everyone's agent, with attribution (who
   verified it, when). Sync is opt-in per repo.
-- **The agent filesystem, governed** — skills, agent definitions, and
+- **The agent filesystem, governed**: skills, agent definitions, and
   artifacts live in a versioned team filesystem, now with per-container
   access control (grants narrow, never widen), a full audit export
   (`grist team-objects export`), code maps shared as team objects, and
   version branching for skills, definitions, and artifacts, so a variant
   can be pinned per repo while the main line moves on.
-- **Workflows, listeners, and bots** — team objects that start work:
+- **Workflows, listeners, and bots**: team objects that start work:
   workflows chain runs, listeners fire runs from signed webhooks (CI
   failures, repo events) inside hard spend envelopes, and bots bind an
   agent to standing instructions and triggers.
-- **Conversations and the approvals inbox** — work is a thread of
+- **Conversations and the approvals inbox**: work is a thread of
   sessions, not a pile of transcripts. Actions that cross a boundary
   (sending, deploying, spending past an envelope, writing outside the
   environment) park in the inbox for a human decision instead of
   executing, and undecided parks expire closed.
-- **Environment checkpoints and parallel attempts** — runs can snapshot
+- **Environment checkpoints and parallel attempts**: runs can snapshot
   their environment and restore it hash-verified, and `grist run
   --attempts` tries a task several ways at once: only the attempt whose
   checks pass lands, and the losers' failed approaches are remembered.
-- **Context compression** — long sessions compress by content type, so
+- **Context compression**: long sessions compress by content type, so
   useful context survives and bulk shrinks; small error reports stay
   exempt, because they are often the part that matters.
 
 Earlier improvements:
 
-- **Verified memory** — sessions record only verified outcomes (tests
+- **Verified memory**: sessions record only verified outcomes (tests
   passed, you approved, you corrected, observed check failures) and recall
   them in later sessions, so the agent starts briefed instead of blank.
   File-backed store with an optional Supermemory backend, Agent Memory Repo
   interchange, and a memory browser in the desktop app.
-- **Code map** — a Graphify-backed graph of your repository (files, symbols,
+- **Code map**: a Graphify-backed graph of your repository (files, symbols,
   routes, ownership) the agent navigates by structure instead of grepping
   blind. Subgraph queries are token-capped; the desktop app surfaces the
   landmarks.
-- **Failure mining + Dreaming** — repeated failure signatures are distilled
+- **Failure mining + Dreaming**: repeated failure signatures are distilled
   into negative memories deterministically (no LLM in the loop); a Dreaming
   pass curates memory, merging near-duplicates, archiving decayed records,
   and retiring traps superseded by newer successes, with every change a Git
   commit on an audit trail. Gate calibration proposes bounded threshold
   steps from joined run evidence.
-- **Desktop app** — a supervision sidebar with per-thread cost and status,
+- **Desktop app**: a supervision sidebar with per-thread cost and status,
   a worktree per thread on its own auto-named branch, a review pane with
   per-hunk accept/revert and commit, scheduled automations whose output
   lands in a review queue (nothing merges itself), and the memory browser
   and code-map card built in. Settings is a Grist sign-in, with no provider
   or model pickers anywhere. [Download for macOS](https://gristcode.tech/download/grist-desktop-mac-arm64.dmg).
-- **Specialist subagents** — the gate delegates to named specialists
+- **Specialist subagents**: the gate delegates to named specialists
   (`grist-explore`, `grist-plan`, `grist-review`, `grist-verify`) that run
   *within* the assigned rung. Decomposition happens inside the rung, so
   subagents can only shed cost, never gain it. Each specialist ships with
   doctrine for its role.
-- **Effort dial** — within a rung, the gate dials exploratory effort
+- **Effort dial**: within a rung, the gate dials exploratory effort
   (`low` / `standard` / `high`) from the Jev confidence score: trivial tasks
   get a tight exploration budget, ambiguous ones get room to investigate.
   Set `GRIST_EFFORT` to pin it, or let the gate decide.
-- **Warm subagent resume** — repeat subagent calls resume the previous
+- **Warm subagent resume**: repeat subagent calls resume the previous
   session instead of starting cold, so context compounds across calls
   (cap 3 resumes per parent session; `GRIST_WARM_SUBAGENTS=0` to disable).
-- **Honest spend metering** — the gateway bills from the provider's own
+- **Honest spend metering**: the gateway bills from the provider's own
   reported cost when available, and cached tokens are priced at cached
   rates. What your dashboard shows is what your provider charged.
 - **`grist doctor`** now validates your gateway credential with a live
