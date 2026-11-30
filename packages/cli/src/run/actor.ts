@@ -11,8 +11,10 @@ import {
   parseAgentAdapter,
   parseObjectFrontmatter,
   runClaudeActor,
+  runCodexActor,
   teamGlobalObjectsRoot,
   teamObjectsRoot,
+  type ActorRun,
   type AgentAdapter,
 } from "@grist-ai/logic"
 import { SessionTransfer } from "@opencode/schema/session-transfer"
@@ -41,7 +43,8 @@ import { errorMessage } from "../util/error"
  * machine, and the run says so.
  *
  * The run itself: the driver CLI is spawned in the target directory by
- * the logic adapter (claude_code in this slice), then the completed
+ * the logic adapter for its driver (claude_code and codex have
+ * runners; other admitted drivers refuse by name), then the completed
  * exchange is recorded as a real session through the session-import
  * path — the one existing API that writes a settled transcript
  * atomically. The session links to the run's conversation exactly like
@@ -74,6 +77,21 @@ type ResolvedActor = {
   prompt?: string
 }
 
+/**
+ * The runner for a registered adapter's driver, or undefined when
+ * the driver is admitted but has no runner yet. claude_code and
+ * codex run; every other driver refuses by name at the call site
+ * rather than falling through to a runner that speaks the wrong
+ * protocol.
+ */
+export function actorRunner(
+  adapter: AgentAdapter,
+): ((input: { adapter: AgentAdapter; prompt: string; directory: string; signal?: AbortSignal }) => Promise<ActorRun>) | undefined {
+  if (adapter.driver === "claude_code") return runClaudeActor
+  if (adapter.driver === "codex") return runCodexActor
+  return undefined
+}
+
 export async function runExternalActor(input: ActorRunInput): Promise<void> {
   const directory = process.cwd()
   const message = input.message.join(" ").trim()
@@ -85,10 +103,11 @@ export async function runExternalActor(input: ActorRunInput): Promise<void> {
       `Actor not registered: ${input.actor} (see: grist actors list) — publish an agent definition with an adapter block first: grist team-objects publish <file> --kind agent_definition`,
     )
   }
-  if (resolved.adapter.driver !== "claude_code") {
+  const runner = actorRunner(resolved.adapter)
+  if (!runner) {
     return fail(
       input,
-      `Actor ${input.actor} uses driver ${resolved.adapter.driver}, which has no run adapter in this slice — only claude_code runs so far (grist actors detect shows what is installed)`,
+      `Actor ${input.actor} uses driver ${resolved.adapter.driver}, which has no run adapter yet: claude_code and codex run so far (grist actors detect shows what is installed)`,
     )
   }
 
@@ -106,7 +125,7 @@ export async function runExternalActor(input: ActorRunInput): Promise<void> {
   const onInterrupt = () => controller.abort()
   process.on("SIGINT", onInterrupt)
   const started = Date.now()
-  const outcome = await runClaudeActor({
+  const outcome = await runner({
     adapter: resolved.adapter,
     prompt: resolved.prompt ? `${resolved.prompt}\n\n${message}` : message,
     directory,
@@ -233,7 +252,7 @@ async function recordSession(
     conversationID: string
     resolved: ResolvedActor
     message: string
-    outcome: Awaited<ReturnType<typeof runClaudeActor>>
+    outcome: ActorRun
     started: number
     ended: number
   },
