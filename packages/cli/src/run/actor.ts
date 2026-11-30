@@ -26,6 +26,9 @@ import {
   renderInvocation,
   runClaudeActor,
   runCodexActor,
+  runHermesActor,
+  runOpenclawActor,
+  runOpencodeActor,
   snapshotGitState,
   storeHandoffPacket,
   teamGlobalObjectsRoot,
@@ -63,8 +66,9 @@ import { errorMessage } from "../util/error"
  * machine, and the run says so.
  *
  * The run itself: the driver CLI is spawned in the target directory by
- * the logic adapter for its driver (claude_code and codex have
- * runners; other admitted drivers refuse by name), then the completed
+ * the logic adapter for its driver (claude_code, codex, opencode,
+ * hermes and openclaw have runners; other admitted drivers refuse by
+ * name), then the completed
  * exchange is recorded as a real session through the session-import
  * path — the one existing API that writes a settled transcript
  * atomically. The session links to the run's conversation exactly like
@@ -131,10 +135,10 @@ type ResolvedActor = {
 
 /**
  * The runner for a registered adapter's driver, or undefined when
- * the driver is admitted but has no runner yet. claude_code and
- * codex run; every other driver refuses by name at the call site
- * rather than falling through to a runner that speaks the wrong
- * protocol.
+ * the driver is admitted but has no runner yet. claude_code, codex,
+ * opencode, hermes and openclaw run; every other driver refuses by
+ * name at the call site rather than falling through to a runner
+ * that speaks the wrong protocol.
  */
 export function actorRunner(
   adapter: AgentAdapter,
@@ -149,6 +153,9 @@ export function actorRunner(
   ) | undefined {
   if (adapter.driver === "claude_code") return runClaudeActor
   if (adapter.driver === "codex") return runCodexActor
+  if (adapter.driver === "opencode") return runOpencodeActor
+  if (adapter.driver === "hermes") return runHermesActor
+  if (adapter.driver === "openclaw") return runOpenclawActor
   return undefined
 }
 
@@ -167,7 +174,7 @@ export async function runExternalActor(input: ActorRunInput): Promise<void> {
   if (!runner) {
     return fail(
       input,
-      `Actor ${input.actor} uses driver ${resolved.adapter.driver}, which has no run adapter yet: claude_code and codex run so far (grist actors detect shows what is installed)`,
+      `Actor ${input.actor} uses driver ${resolved.adapter.driver}, which has no run adapter yet: claude_code, codex, opencode, hermes and openclaw run so far (grist actors detect shows what is installed)`,
     )
   }
 
