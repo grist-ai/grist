@@ -5,7 +5,7 @@ import os from "node:os"
 import path from "node:path"
 import { listMcpAudit } from "./mcp-audit.js"
 import { callerForToken, endRunToken, mintRunToken, type McpCaller } from "./mcp-tokens.js"
-import { createMcpToolProvider, type McpToolProvider } from "./mcp-tools.js"
+import { createMcpToolProvider, type McpToolProvider, type McpToolsDeps } from "./mcp-tools.js"
 import { listAttested } from "./memory/attested.js"
 import { createFileStore } from "./memory/file-store.js"
 import { containerForDirectory } from "./memory/team-objects.js"
@@ -68,7 +68,7 @@ function emptyState(): TeamSyncState {
   }
 }
 
-function provider(dir: string, state: TeamSyncState = emptyState(), extra?: Parameters<typeof createMcpToolProvider>[0]): McpToolProvider {
+function provider(dir: string, state: TeamSyncState = emptyState(), extra?: Partial<McpToolsDeps>): McpToolProvider {
   return createMcpToolProvider({
     cwd: dir,
     createStore: (cwd) => createFileStore({ cwd }),
@@ -138,7 +138,7 @@ describe("Grist tools over MCP (S-MCPG2)", () => {
     expect(first.grade).toBe("attested")
     const attested = listAttested({ cwd: dir, container })
     expect(attested.some((record) => record.content.includes("release notes draft"))).toBe(true)
-    const afterFirst = (await store.list()) ?? []
+    const afterFirst = (store.list ? await store.list() : [])
     expect(afterFirst.some((record) => record.content.includes("release notes draft"))).toBe(false)
 
     // 4. The agent does real work; Grist re-runs the check itself
@@ -152,7 +152,7 @@ describe("Grist tools over MCP (S-MCPG2)", () => {
     )
     expect(second.grade).toBe("verified")
     expect(second.changed_files).toEqual(["src.mjs"])
-    const records = (await store.list()) ?? []
+    const records = (store.list ? await store.list() : [])
     const verified = records.find((record) => record.metadata?.kind === "verified_change")
     expect(verified?.outcome).toBe("tests_passed")
     expect(verified?.metadata?.actor).toBe("external-agent")
@@ -170,7 +170,7 @@ describe("Grist tools over MCP (S-MCPG2)", () => {
       await tools.callTool(caller, "outcome_propose", { summary: "Changed the answer; all tests pass.", status: "succeeded" }),
     )
     expect(result.grade).toBe("failed")
-    const records = (await store.list()) ?? []
+    const records = (store.list ? await store.list() : [])
     expect(records.some((record) => record.outcome === "tests_passed")).toBe(false)
     const failure = records.find((record) => record.outcome === "check_failed")
     expect(failure?.content).toContain("the verification failed")
