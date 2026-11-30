@@ -31,8 +31,12 @@ import {
   recallTeamMemory,
   recordGateDecision,
   renderInvocation,
+  runAcpActor,
+  runAntigravityActor,
   runClaudeActor,
   runCodexActor,
+  runCursorActor,
+  runGrokActor,
   runHermesActor,
   runOpenclawActor,
   runOpencodeActor,
@@ -74,8 +78,8 @@ import { errorMessage } from "../util/error"
  *
  * The run itself: the driver CLI is spawned in the target directory by
  * the logic adapter for its driver (claude_code, codex, opencode,
- * hermes and openclaw have runners; other admitted drivers refuse by
- * name), then the completed
+ * hermes, openclaw, cursor, grok_build, antigravity and acp have
+ * runners; other admitted drivers refuse by name), then the completed
  * exchange is recorded as a real session through the session-import
  * path — the one existing API that writes a settled transcript
  * atomically. The session links to the run's conversation exactly like
@@ -97,9 +101,10 @@ import { errorMessage } from "../util/error"
  * standing budget, attested context labelled as such, the code map
  * reference, artifact pointers), stores it per run under
  * `.grist/handoff/<sessionID>.json`, and renders it through the
- * driver's best honest channel (§5.3): the instruction channel for
- * claude_code and codex, a prompt prefix for any future driver
- * without one. The rendering used rides in session metadata next to
+ * driver's best honest channel (§5.3): a genuine instruction
+ * channel where the driver has one (claude_code, codex, opencode,
+ * grok_build, antigravity), a prompt prefix for the drivers without
+ * one (hermes, openclaw, cursor, acp). The rendering used rides in session metadata next to
  * the packet pointer. After the run, the outcome is graded (§4.4) by
  * logic's capture: Grist re-runs the repo's discovered check over the
  * run's git changes for a verified grade, records failures into the
@@ -162,9 +167,10 @@ type ResolvedActor = {
 /**
  * The runner for a registered adapter's driver, or undefined when
  * the driver is admitted but has no runner yet. claude_code, codex,
- * opencode, hermes and openclaw run; every other driver refuses by
- * name at the call site rather than falling through to a runner
- * that speaks the wrong protocol.
+ * opencode, hermes, openclaw, cursor, grok_build, antigravity and
+ * acp run; every other driver refuses by name at the call site
+ * rather than falling through to a runner that speaks the wrong
+ * protocol.
  */
 export function actorRunner(
   adapter: AgentAdapter,
@@ -182,6 +188,10 @@ export function actorRunner(
   if (adapter.driver === "opencode") return runOpencodeActor
   if (adapter.driver === "hermes") return runHermesActor
   if (adapter.driver === "openclaw") return runOpenclawActor
+  if (adapter.driver === "cursor") return runCursorActor
+  if (adapter.driver === "grok_build") return runGrokActor
+  if (adapter.driver === "antigravity") return runAntigravityActor
+  if (adapter.driver === "acp") return runAcpActor
   return undefined
 }
 
@@ -200,7 +210,7 @@ export async function runExternalActor(input: ActorRunInput): Promise<void> {
   if (!runner) {
     return fail(
       input,
-      `Actor ${input.actor} uses driver ${resolved.adapter.driver}, which has no run adapter yet: claude_code, codex, opencode, hermes and openclaw run so far (grist actors detect shows what is installed)`,
+      `Actor ${input.actor} uses driver ${resolved.adapter.driver}, which has no run adapter yet: claude_code, codex, opencode, hermes, openclaw, cursor, grok_build, antigravity and acp run so far (grist actors detect shows what is installed)`,
     )
   }
 

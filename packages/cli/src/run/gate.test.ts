@@ -61,7 +61,7 @@ describe("actorAvailability", () => {
   }
 
   test("a driver with no runner is unavailable by name", () => {
-    const availability = actorAvailability({ ...base, adapter: { ...base.adapter, driver: "cursor" } })
+    const availability = actorAvailability({ ...base, adapter: { ...base.adapter, driver: "custom" } })
     expect(availability.available).toBe(false)
     expect(availability.reason).toContain("no run adapter yet")
   })
@@ -96,6 +96,24 @@ describe("evaluateGate", () => {
     expect(decisions[0]?.chosen).toBe("codex-actor")
     expect(decisions[0]?.reason).toContain("cheapest capable actor")
     expect(decisions[0]?.candidates.length).toBe(2)
+  })
+
+  test("a cursor actor is Auto-eligible now that its driver runs", async () => {
+    const dir = tempDir()
+    const stub = writeStub(dir, "fake-cursor-agent")
+    writeDefinition(dir, "cursor-actor", actorFile("cursor", "subscription_sunk", stub))
+    const evaluation = await evaluateGate({ directory: dir, message: "do a thing" })
+    expect(evaluation?.decision.chosen).toBe("cursor-actor")
+    expect(evaluation?.chosen?.name).toBe("cursor-actor")
+  })
+
+  test("an acp actor registered by command alone is Auto-eligible", async () => {
+    const dir = tempDir()
+    const stub = writeStub(dir, "mystery-agent")
+    writeDefinition(dir, "mystery-actor", actorFile("acp", "subscription_sunk", stub))
+    const evaluation = await evaluateGate({ directory: dir, message: "do a thing" })
+    expect(evaluation?.decision.chosen).toBe("mystery-actor")
+    expect(evaluation?.chosen?.name).toBe("mystery-actor")
   })
 
   test("an actor whose command is missing is never picked; the native actor wins with the exclusion recorded", async () => {

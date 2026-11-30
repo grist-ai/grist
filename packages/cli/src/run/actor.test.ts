@@ -192,9 +192,111 @@ describe("actorRunner", () => {
     })
   })
 
+  test("dispatches a cursor registration to the cursor runner", async () => {
+    const stream = [
+      JSON.stringify({ type: "system", subtype: "init", session_id: "cur_cli", permissionMode: "default" }),
+      JSON.stringify({
+        type: "result",
+        subtype: "success",
+        is_error: false,
+        result: "done from cursor",
+        session_id: "cur_cli",
+        usage: { inputTokens: 90, outputTokens: 12, cacheReadTokens: 0, cacheWriteTokens: 0 },
+      }),
+    ].join("\n")
+    const dir = stubDir({ stub: `#!/bin/sh\ncat <<'EOF'\n${stream}\nEOF\n` })
+    const adapter = adapterFor("cursor", path.join(dir, "stub"))
+    const runner = actorRunner(adapter)
+    expect(runner).toBeDefined()
+    const run = await runner!({ adapter, prompt: "fix", directory: dir })
+    expect(run).toEqual({
+      status: "succeeded",
+      text: "done from cursor",
+      externalSessionID: "cur_cli",
+      inputTokens: 90,
+      outputTokens: 12,
+    })
+  })
+
+  test("dispatches a grok_build registration to the grok runner", async () => {
+    const document = JSON.stringify({
+      text: "done from grok",
+      stopReason: "end_turn",
+      sessionId: "grok_cli",
+      requestId: "req_cli",
+      num_turns: 1,
+      usage: { input_tokens: 50, cache_read_input_tokens: 0, cache_creation_input_tokens: 0, output_tokens: 9, reasoning_tokens: 0, total_tokens: 59 },
+    })
+    const dir = stubDir({ stub: `#!/bin/sh\ncat <<'EOF'\n${document}\nEOF\n` })
+    const adapter = adapterFor("grok_build", path.join(dir, "stub"))
+    const runner = actorRunner(adapter)
+    expect(runner).toBeDefined()
+    const run = await runner!({ adapter, prompt: "fix", directory: dir })
+    expect(run).toEqual({
+      status: "succeeded",
+      text: "done from grok",
+      externalSessionID: "grok_cli",
+      inputTokens: 50,
+      outputTokens: 9,
+    })
+  })
+
+  test("dispatches an acp registration to the ACP runner: an unnamed agent completes through the spine", async () => {
+    const agent = [
+      "#!/usr/bin/env bun",
+      'import readline from "node:readline"',
+      "const rl = readline.createInterface({ input: process.stdin })",
+      'const send = (message) => process.stdout.write(JSON.stringify(message) + "\\n")',
+      'rl.on("line", (line) => {',
+      "  let message",
+      "  try { message = JSON.parse(line) } catch { return }",
+      '  if (message.method === "initialize") send({ jsonrpc: "2.0", id: message.id, result: { protocolVersion: 1, agentCapabilities: {}, authMethods: [] } })',
+      '  if (message.method === "session/new") send({ jsonrpc: "2.0", id: message.id, result: { sessionId: "acp_cli" } })',
+      '  if (message.method === "session/prompt") {',
+      '    send({ jsonrpc: "2.0", method: "session/update", params: { sessionId: message.params.sessionId, update: { sessionUpdate: "agent_message_chunk", content: { type: "text", text: "done from acp" } } } })',
+      '    send({ jsonrpc: "2.0", id: message.id, result: { stopReason: "end_turn", usage: { inputTokens: 40, outputTokens: 7 } } })',
+      "  }",
+      "})",
+    ].join("\n")
+    const dir = stubDir({ agent })
+    const adapter = adapterFor("acp", path.join(dir, "agent"))
+    const runner = actorRunner(adapter)
+    expect(runner).toBeDefined()
+    const run = await runner!({ adapter, prompt: "fix", directory: dir })
+    expect(run).toEqual({
+      status: "succeeded",
+      text: "done from acp",
+      externalSessionID: "acp_cli",
+      inputTokens: 40,
+      outputTokens: 7,
+    })
+  })
+
+  test("dispatches an antigravity registration to the ACP runner with the agy posture", async () => {
+    const agent = [
+      "#!/usr/bin/env bun",
+      'import readline from "node:readline"',
+      "const rl = readline.createInterface({ input: process.stdin })",
+      'const send = (message) => process.stdout.write(JSON.stringify(message) + "\\n")',
+      'rl.on("line", (line) => {',
+      "  let message",
+      "  try { message = JSON.parse(line) } catch { return }",
+      '  if (message.method === "initialize") send({ jsonrpc: "2.0", id: message.id, result: { protocolVersion: 1, agentCapabilities: {}, authMethods: [] } })',
+      '  if (message.method === "session/new") send({ jsonrpc: "2.0", id: message.id, result: { sessionId: "agy_cli" } })',
+      '  if (message.method === "session/prompt") send({ jsonrpc: "2.0", id: message.id, result: { stopReason: "end_turn" } })',
+      "})",
+    ].join("\n")
+    const dir = stubDir({ agent })
+    const adapter = adapterFor("antigravity", path.join(dir, "agent"))
+    const runner = actorRunner(adapter)
+    expect(runner).toBeDefined()
+    const run = await runner!({ adapter, prompt: "fix", directory: dir })
+    expect(run.status).toBe("succeeded")
+    expect(run.externalSessionID).toBe("agy_cli")
+  })
+
   test("admitted drivers without a runner return undefined", () => {
     expect(actorRunner(adapterFor("grist_native", "grist"))).toBeUndefined()
-    expect(actorRunner(adapterFor("cursor", "cursor"))).toBeUndefined()
     expect(actorRunner(adapterFor("custom", "whatever"))).toBeUndefined()
   })
 })
