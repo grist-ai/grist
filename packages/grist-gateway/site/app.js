@@ -1266,6 +1266,7 @@ const FS_OBJECT_LABELS = {
   code_map: "code map",
   bot: "bot",
   actor_policy: "actor policy",
+  mcp_server: "MCP server",
 }
 const FS_OBJECT_TITLES = {
   skill: "Team skills",
@@ -1276,6 +1277,7 @@ const FS_OBJECT_TITLES = {
   code_map: "Team code maps",
   bot: "Team bots",
   actor_policy: "Team actor policies",
+  mcp_server: "Team MCP servers",
 }
 const FS_OBJECT_EMPTY = {
   skill: "No skills match. Team skills appear here as members publish them.",
@@ -1288,6 +1290,8 @@ const FS_OBJECT_EMPTY = {
   bot: "No bots match. Bots appear here as members publish them.",
   actor_policy:
     "No actor policies match. A container's policy appears here when a team owner or container admin publishes one (grist team-objects publish, kind actor_policy).",
+  mcp_server:
+    "No MCP servers match. Upstream servers appear here as members register them (grist team-objects publish, kind mcp_server); the local endpoint brokers their tools from the registration.",
 }
 
 /**
@@ -1472,6 +1476,69 @@ function actorPolicySummaryHtml(object) {
   return `<p class="memory-content">${bits.join(" · ")}</p>`
 }
 
+/**
+ * An MCP server row's summary (MCP spec §4.5, S-MCPG3): the
+ * registration is a JSON document, so the row leads with how the
+ * endpoint reaches the server (stdio command or remote URL), what
+ * it is for, and which environment variable NAMES it needs (values
+ * are never in the registration; they resolve on the machine that
+ * runs the server). Declared per-tool effects ride along.
+ */
+function mcpServerSummaryHtml(object) {
+  let registration
+  try {
+    registration = JSON.parse(object.body)
+  } catch {
+    return ""
+  }
+  if (!registration || typeof registration !== "object" || Array.isArray(registration)) return ""
+  const bits = []
+  const transport = registration.transport ?? {}
+  if (transport.type === "stdio" && Array.isArray(transport.command)) {
+    bits.push(`stdio <code>${escapeHtml(transport.command.map(String).join(" "))}</code>`)
+  } else if (transport.type === "remote" && transport.url) {
+    bits.push(`remote <code>${escapeHtml(String(transport.url))}</code>`)
+  }
+  if (Array.isArray(registration.capabilities) && registration.capabilities.length) {
+    bits.push(`capabilities ${registration.capabilities.map((tag) => `<code>${escapeHtml(String(tag))}</code>`).join(", ")}`)
+  }
+  if (Array.isArray(registration.env) && registration.env.length) {
+    bits.push(
+      `env names ${registration.env.map((name) => `<code>${escapeHtml(String(name))}</code>`).join(", ")} (values resolve on the running machine, never stored)`,
+    )
+  }
+  if (registration.version_pin) bits.push(`pinned ${escapeHtml(String(registration.version_pin))}`)
+  const declared = registration.tools && typeof registration.tools === "object" ? Object.entries(registration.tools) : []
+  if (declared.length) {
+    bits.push(
+      `declared effects ${declared
+        .map(([tool, declaration]) => `${escapeHtml(tool)}: ${escapeHtml(String(declaration?.effects ?? "?"))}`)
+        .join(", ")}`,
+    )
+  }
+  return bits.length ? `<p class="memory-content">${bits.join(" · ")}</p>` : ""
+}
+
+/**
+ * The description-change state for one MCP server row (S-MCPG3):
+ * the local endpoint reports the tool description hashes it
+ * baselined to /v1/team-objects/mcp-status; a tool whose seen
+ * description no longer matches its baseline is changed, and the
+ * endpoint pauses its calls until a human acknowledges the change
+ * on the machine that brokers it. Only a report filed against this
+ * exact registration version speaks for the row.
+ */
+function mcpServerStatusHtml(object, statusByKey) {
+  const status = statusByKey?.get(`${object.container}/${object.name}`)
+  if (!status || status.registration_id !== object.id) return ""
+  const changed = (status.tools ?? []).filter((tool) => tool.status === "changed")
+  if (!changed.length) {
+    return `<p class="memory-content">Tool descriptions current, as reported ${new Date(status.updated_at).toLocaleString()}.</p>`
+  }
+  const names = changed.map((tool) => `<code>${escapeHtml(tool.tool)}</code>`).join(", ")
+  return `<p class="memory-content">Description changed for ${names}: calls to ${changed.length === 1 ? "that tool are" : "those tools are"} paused at the local endpoint until the change is acknowledged there (<code>grist mcp upstream ack ${escapeHtml(object.name)} &lt;tool&gt;</code>). Reported ${new Date(status.updated_at).toLocaleString()}.</p>`
+}
+
 function setTeamFsKind(kind) {
   teamFsKind = kind
   for (const button of document.querySelectorAll("[data-fs-kind]")) {
@@ -1526,6 +1593,15 @@ async function loadTeamObjects() {
     ? `Last curation run ${new Date(dreaming.at).toLocaleString()}: archived ${dreaming.archived}, flagged ${dreaming.flagged} (objects).`
     : "No curation run yet."
   const objects = result.data.objects ?? []
+  // MCP server rows carry their description-change state (S-MCPG3),
+  // reported by members' local endpoints to the status endpoint.
+  let mcpStatusByKey
+  if (kind === "mcp_server") {
+    const statusResult = await teamCall("/v1/team-objects/mcp-status/list", {})
+    if (gen !== teamObjectsLoad) return
+    const servers = statusResult.status === 200 ? (statusResult.data.servers ?? []) : []
+    mcpStatusByKey = new Map(servers.map((row) => [`${row.container}/${row.name}`, row]))
+  }
   const byId = new Map(objects.map((object) => [object.id, object]))
   // Chain position from the root, when the whole ancestry is on this
   // page; a version whose parent is filtered out just reads "history".
@@ -1572,6 +1648,8 @@ async function loadTeamObjects() {
           ${kind === "bot" ? botSummaryHtml(object) : ""}
           ${kind === "agent_definition" ? agentDefinitionSummaryHtml(object) : ""}
           ${kind === "actor_policy" ? actorPolicySummaryHtml(object) : ""}
+          ${kind === "mcp_server" ? mcpServerSummaryHtml(object) : ""}
+          ${kind === "mcp_server" ? mcpServerStatusHtml(object, mcpStatusByKey) : ""}
           <details class="object-body"><summary>View body</summary><pre>${escapeHtml(object.body)}</pre></details>
           ${object.status !== "archived" && kind !== "code_map" ? `<div><button class="text-btn" type="button" data-remove-object="${escapeHtml(object.id)}">Remove</button></div>` : ""}
         </article>`
