@@ -15,7 +15,19 @@ import {
   type ActorTrackRecord,
   type GateCandidate,
 } from "./gate.js"
+import { actorPolicyDenial, parseActorPolicy } from "./actor-policy.js"
 import type { MemoryRecord } from "./memory/types.js"
+
+function policyInput(body: Record<string, unknown>, names: string[], cap?: { capUsd: number; recordedUsd: number }) {
+  const policy = parseActorPolicy(JSON.stringify(body))
+  if (!policy) throw new Error("policy should parse")
+  const denied = new Map<string, string>()
+  for (const name of names) {
+    const denial = actorPolicyDenial(policy, name)
+    if (denial) denied.set(name, denial)
+  }
+  return { denied, ...(cap ? { meteredCap: cap } : {}) }
+}
 
 function tempDir(): string {
   return fs.mkdtempSync(path.join(os.tmpdir(), "grist-gate-"))
@@ -287,5 +299,61 @@ describe("decision records and conversation pins", () => {
     expect(getConversationPin(dir, "conv_1")).toBeUndefined()
     expect(clearConversationPin(dir, "conv_1")).toBeUndefined()
     expect(getConversationPin(dir, "conv_2")).toBe(NATIVE_ACTOR)
+  })
+})
+
+describe("decideActor with team policy (S-UNI5)", () => {
+  test("a denied actor is ineligible with the policy reason recorded, however strong its record", () => {
+    const decision = decideActor({
+      candidates: [native, external({ name: "codex-actor" })],
+      trackRecords: { "codex-actor": record({ verifiedSuccesses: 9 }) },
+      policy: policyInput({ deny: ["codex-actor"] }, ["codex-actor"]),
+    })
+    expect(decision.chosen).toBe(NATIVE_ACTOR)
+    const denied = decision.candidates.find((candidate) => candidate.name === "codex-actor")
+    expect(denied?.eligible).toBe(false)
+    expect(denied?.policyDenied).toBe(true)
+    expect(denied?.excludedReason).toContain("denied by team policy")
+    expect(decision.reason).toContain("denied by team policy")
+  })
+
+  test("policy is judged before availability: the denial is the recorded reason", () => {
+    const decision = decideActor({
+      candidates: [native, external({ name: "codex-actor", available: false, unavailableReason: "codex CLI not detected on this machine" })],
+      trackRecords: noRecords,
+      policy: policyInput({ deny: ["codex-actor"] }, ["codex-actor"]),
+    })
+    const denied = decision.candidates.find((candidate) => candidate.name === "codex-actor")
+    expect(denied?.excludedReason).toContain("denied by team policy")
+  })
+
+  test("at the metered cap, metered actors close; subscription actors and the native fallback stay open", () => {
+    const decision = decideActor({
+      candidates: [
+        native,
+        external({ name: "metered-actor", driver: "claude_code", costClass: "metered_api" }),
+        external({ name: "codex-actor" }),
+      ],
+      trackRecords: { "metered-actor": record({ verifiedSuccesses: 9 }) },
+      policy: policyInput({ metered_cap_usd: 5 }, ["metered-actor", "codex-actor"], { capUsd: 5, recordedUsd: 5 }),
+    })
+    const metered = decision.candidates.find((candidate) => candidate.name === "metered-actor")
+    expect(metered?.eligible).toBe(false)
+    expect(metered?.capExcluded).toBe(true)
+    expect(metered?.excludedReason).toContain("caps metered spend")
+    expect(decision.chosen).toBe("codex-actor")
+    expect(decision.reason).toContain("metered spend cap")
+  })
+
+  test("below the cap, a metered actor stays eligible and the decision shows the cap state", () => {
+    const decision = decideActor({
+      candidates: [native, external({ name: "metered-actor", driver: "claude_code", costClass: "metered_api" })],
+      trackRecords: noRecords,
+      policy: policyInput({ metered_cap_usd: 5 }, ["metered-actor"], { capUsd: 5, recordedUsd: 1.5 }),
+    })
+    const metered = decision.candidates.find((candidate) => candidate.name === "metered-actor")
+    expect(metered?.eligible).toBe(true)
+    expect(metered?.detail.join(" ")).toContain("metered cap $5")
+    expect(metered?.detail.join(" ")).toContain("$1.5 recorded")
   })
 })
