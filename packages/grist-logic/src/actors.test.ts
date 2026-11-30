@@ -9,7 +9,9 @@ import {
   detectActorClis,
   parseAgentAdapter,
   parseClaudeResult,
+  parseCodexEvents,
   runClaudeActor,
+  runCodexActor,
   type AgentAdapter,
 } from "./actors.js"
 
@@ -200,6 +202,160 @@ describe("runClaudeActor", () => {
     const dir = stubDir({ stub: "#!/bin/sh\nexec sleep 5\n" })
     const controller = new AbortController()
     const pending = runClaudeActor({
+      adapter: adapterFor(path.join(dir, "stub")),
+      prompt: "fix",
+      directory: dir,
+      signal: controller.signal,
+    })
+    setTimeout(() => controller.abort(), 100)
+    const run = await pending
+    expect(run.status).toBe("interrupted")
+  })
+})
+
+const CODEX_SUCCESS_STREAM = [
+  JSON.stringify({ type: "thread.started", thread_id: "thr_123" }),
+  JSON.stringify({ type: "turn.started" }),
+  JSON.stringify({
+    type: "item.completed",
+    item: { id: "item_1", type: "agent_message", text: "Working on it." },
+  }),
+  JSON.stringify({
+    type: "item.completed",
+    item: { id: "item_2", type: "command_execution", command: "ls", status: "completed" },
+  }),
+  JSON.stringify({
+    type: "item.completed",
+    item: { id: "item_3", type: "agent_message", text: "All fixed." },
+  }),
+  JSON.stringify({
+    type: "turn.completed",
+    usage: { input_tokens: 1200, cached_input_tokens: 900, output_tokens: 80, reasoning_output_tokens: 10 },
+  }),
+].join("\n")
+
+const CODEX_ERROR_STREAM = [
+  JSON.stringify({ type: "thread.started", thread_id: "thr_err" }),
+  JSON.stringify({ type: "error", message: "stream disconnected" }),
+  JSON.stringify({ type: "turn.failed", error: { message: "stream disconnected" } }),
+].join("\n")
+
+describe("parseCodexEvents", () => {
+  test("folds a recorded success stream: thread id, last agent message, usage", () => {
+    expect(parseCodexEvents(CODEX_SUCCESS_STREAM)).toEqual({
+      text: "All fixed.",
+      externalSessionID: "thr_123",
+      isError: false,
+      inputTokens: 1200,
+      outputTokens: 80,
+    })
+  })
+
+  test("an error stream reports the CLI's message", () => {
+    expect(parseCodexEvents(CODEX_ERROR_STREAM)).toEqual({
+      text: "",
+      externalSessionID: "thr_err",
+      isError: true,
+      error: "stream disconnected",
+    })
+  })
+
+  test("a turn that completes as failed carries its error on the completion", () => {
+    const stream = [
+      JSON.stringify({ type: "thread.started", thread_id: "thr_lim" }),
+      JSON.stringify({
+        type: "item.completed",
+        item: { id: "item_1", type: "agent_message", text: "partial answer" },
+      }),
+      JSON.stringify({
+        type: "turn.completed",
+        usage: { input_tokens: 500, cached_input_tokens: 400, output_tokens: 20, reasoning_output_tokens: 0 },
+        error: { message: "usage limit reached" },
+      }),
+    ].join("\n")
+    expect(parseCodexEvents(stream)).toEqual({
+      text: "partial answer",
+      externalSessionID: "thr_lim",
+      isError: true,
+      error: "usage limit reached",
+      inputTokens: 500,
+      outputTokens: 20,
+    })
+  })
+
+  test("unknown events and malformed lines are skipped, never thrown", () => {
+    const stream = [
+      "not json at all",
+      JSON.stringify({ type: "item.started", item: { id: "item_0", type: "agent_message", text: "partial" } }),
+      JSON.stringify({ type: "some.future.event", payload: { deep: true } }),
+      JSON.stringify({ type: "item.completed", item: { id: "item_1", type: "reasoning", text: "thinking" } }),
+      '{"type":"item.completed","item":',
+      JSON.stringify({ type: "item.completed", item: { id: "item_2", type: "agent_message", text: "answer" } }),
+      JSON.stringify({ type: "turn.completed" }),
+    ].join("\n")
+    expect(parseCodexEvents(stream)).toEqual({ text: "answer", isError: false })
+  })
+
+  test("a stream with no thread.started simply has no external session id", () => {
+    const stream = JSON.stringify({
+      type: "item.completed",
+      item: { id: "item_1", type: "agent_message", text: "orphan answer" },
+    })
+    const parsed = parseCodexEvents(stream)
+    expect(parsed.text).toBe("orphan answer")
+    expect(parsed.externalSessionID).toBeUndefined()
+    expect(parsed.isError).toBe(false)
+  })
+})
+
+describe("runCodexActor", () => {
+  const adapterFor = (command: string): AgentAdapter => ({ ...VALID, driver: "codex", command })
+
+  test("a stub printing a recorded stream succeeds with its parsed fields and no invented cost", async () => {
+    const dir = stubDir({ stub: `#!/bin/sh\ncat <<'EOF'\n${CODEX_SUCCESS_STREAM}\nEOF\n` })
+    const run = await runCodexActor({ adapter: adapterFor(path.join(dir, "stub")), prompt: "fix", directory: dir })
+    expect(run).toEqual({
+      status: "succeeded",
+      text: "All fixed.",
+      externalSessionID: "thr_123",
+      inputTokens: 1200,
+      outputTokens: 80,
+    })
+  })
+
+  test("a stub printing an error stream and exiting non-zero fails with the CLI's message", async () => {
+    const dir = stubDir({ stub: `#!/bin/sh\ncat <<'EOF'\n${CODEX_ERROR_STREAM}\nEOF\nexit 1\n` })
+    const run = await runCodexActor({ adapter: adapterFor(path.join(dir, "stub")), prompt: "fix", directory: dir })
+    expect(run.status).toBe("failed")
+    expect(run.error).toBe("stream disconnected")
+    expect(run.externalSessionID).toBe("thr_err")
+  })
+
+  test("an error event fails the run even at exit zero", async () => {
+    const dir = stubDir({ stub: `#!/bin/sh\ncat <<'EOF'\n${CODEX_ERROR_STREAM}\nEOF\n` })
+    const run = await runCodexActor({ adapter: adapterFor(path.join(dir, "stub")), prompt: "fix", directory: dir })
+    expect(run.status).toBe("failed")
+    expect(run.error).toBe("stream disconnected")
+  })
+
+  test("a stub exiting non-zero with only stderr fails with that text", async () => {
+    const dir = stubDir({ stub: "#!/bin/sh\necho broke >&2\nexit 3\n" })
+    const run = await runCodexActor({ adapter: adapterFor(path.join(dir, "stub")), prompt: "fix", directory: dir })
+    expect(run.status).toBe("failed")
+    expect(run.text).toContain("broke")
+  })
+
+  test("a nonexistent command is unavailable and names the command", async () => {
+    const missing = path.join(os.tmpdir(), "grist-actors-no-such-binary")
+    const run = await runCodexActor({ adapter: adapterFor(missing), prompt: "fix", directory: os.tmpdir() })
+    expect(run.status).toBe("unavailable")
+    expect(run.error).toContain(missing)
+  })
+
+  test("aborting mid-run interrupts the child", async () => {
+    const dir = stubDir({ stub: "#!/bin/sh\nexec sleep 5\n" })
+    const controller = new AbortController()
+    const pending = runCodexActor({
       adapter: adapterFor(path.join(dir, "stub")),
       prompt: "fix",
       directory: dir,

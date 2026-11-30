@@ -2,7 +2,8 @@ import { describe, expect, test } from "bun:test"
 import fs from "node:fs"
 import os from "node:os"
 import path from "node:path"
-import { resolveActor } from "./actor"
+import type { AgentAdapter } from "@grist-ai/logic"
+import { actorRunner, resolveActor } from "./actor"
 
 const STUB = "/tmp/fake-claude"
 
@@ -52,5 +53,74 @@ describe("resolveActor", () => {
     writeDefinition(dir, "global-claude", ACTOR_FILE, true)
     const resolved = await resolveActor(dir, "global-claude")
     expect(resolved?.adapter.driver).toBe("claude_code")
+  })
+})
+
+describe("actorRunner", () => {
+  function stubDir(files: Record<string, string>): string {
+    const dir = tempDir()
+    for (const [name, body] of Object.entries(files)) {
+      const file = path.join(dir, name)
+      fs.writeFileSync(file, body)
+      fs.chmodSync(file, 0o755)
+    }
+    return dir
+  }
+
+  const adapterFor = (driver: AgentAdapter["driver"], command: string): AgentAdapter => ({
+    tier: "local_cli",
+    driver,
+    command,
+    cost_class: "subscription_sunk",
+    capabilities: ["code.edit"],
+  })
+
+  test("dispatches a codex registration to the codex runner", async () => {
+    const stream = [
+      JSON.stringify({ type: "thread.started", thread_id: "thr_cli" }),
+      JSON.stringify({
+        type: "item.completed",
+        item: { id: "item_1", type: "agent_message", text: "done from codex" },
+      }),
+      JSON.stringify({
+        type: "turn.completed",
+        usage: { input_tokens: 300, cached_input_tokens: 200, output_tokens: 40, reasoning_output_tokens: 5 },
+      }),
+    ].join("\n")
+    const dir = stubDir({ stub: `#!/bin/sh\ncat <<'EOF'\n${stream}\nEOF\n` })
+    const adapter = adapterFor("codex", path.join(dir, "stub"))
+    const runner = actorRunner(adapter)
+    expect(runner).toBeDefined()
+    const run = await runner!({ adapter, prompt: "fix", directory: dir })
+    expect(run).toEqual({
+      status: "succeeded",
+      text: "done from codex",
+      externalSessionID: "thr_cli",
+      inputTokens: 300,
+      outputTokens: 40,
+    })
+  })
+
+  test("dispatches a claude_code registration to the claude runner", async () => {
+    const result = JSON.stringify({
+      type: "result",
+      result: "done from claude",
+      is_error: false,
+      session_id: "sess_cli",
+    })
+    const dir = stubDir({ stub: `#!/bin/sh\necho '${result}'\n` })
+    const adapter = adapterFor("claude_code", path.join(dir, "stub"))
+    const runner = actorRunner(adapter)
+    expect(runner).toBeDefined()
+    const run = await runner!({ adapter, prompt: "fix", directory: dir })
+    expect(run.status).toBe("succeeded")
+    expect(run.text).toBe("done from claude")
+    expect(run.externalSessionID).toBe("sess_cli")
+  })
+
+  test("admitted drivers without a runner return undefined", () => {
+    expect(actorRunner(adapterFor("opencode", "opencode"))).toBeUndefined()
+    expect(actorRunner(adapterFor("grist_native", "grist"))).toBeUndefined()
+    expect(actorRunner(adapterFor("custom", "whatever"))).toBeUndefined()
   })
 })
