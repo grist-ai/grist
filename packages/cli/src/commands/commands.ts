@@ -269,7 +269,15 @@ const Root = Spec.make(typeof OPENCODE_CLI_NAME === "string" ? OPENCODE_CLI_NAME
             path: Argument.String("path").pipe(
               Argument.withDescription("A SKILL.md file or skill directory, an agent definition .md file, a listener, workflow or bot .json file, or a code map graph .json file"),
             ),
-            kind: Flag.Literals("kind", ["skill", "agent_definition", "listener", "workflow", "code_map", "bot"]).pipe(
+            kind: Flag.Literals("kind", [
+              "skill",
+              "agent_definition",
+              "listener",
+              "workflow",
+              "code_map",
+              "bot",
+              "actor_policy",
+            ]).pipe(
               Flag.withDescription("Object kind (inferred from the path when omitted)"),
               Flag.optional,
             ),

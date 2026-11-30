@@ -117,6 +117,7 @@ export {
 export {
   CODE_MAP_OBJECT_NAME,
   TEAM_GLOBAL_CONTAINER,
+  buildActorPolicyObject,
   buildAgentDefinitionObject,
   buildCodeMapObject,
   buildBotObject,

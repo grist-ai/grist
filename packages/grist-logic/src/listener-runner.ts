@@ -215,6 +215,16 @@ export type ListenerRunRequestWire = {
   id: string
   listener_id: string
   listener_name: string
+  /** Bot binding (S-UNI5): present on a CLAIMED request when an
+   * enabled bot binds its listener — the run fires as the bot, with
+   * the bot's agent and environment. Absent on list reads: the
+   * binding is a claim-time decision of the gateway's, read off the
+   * live chains, not a property of the queued row. */
+  bot?: {
+    name: string
+    agent: string
+    environment: { kind: "worktree" | "sandbox"; name: string }
+  }
   creator_user_id: string | null
   source: string
   delivery_id: string
@@ -424,6 +434,15 @@ export type ListenerExecRun = (input: {
   environment?: string
   conversation?: string
   agent?: string
+  /** The bot this claimed request fires as (S-UNI5), when the
+   * gateway's claim resolved a binding: its agent supersedes the
+   * request target's, and its environment names the workspace the
+   * run belongs to. */
+  bot?: {
+    name: string
+    agent: string
+    environment: { kind: "worktree" | "sandbox"; name: string }
+  }
   requestId?: string
   sessionId?: string
 }) => Promise<{
@@ -526,6 +545,7 @@ export async function runListenerCycle(
         directory: cwd,
         prompt: renderListenerPrompt(claim.request),
         requestId: request.id,
+        ...(claim.request.bot ? { bot: claim.request.bot } : {}),
         ...(claim.request.target.environment
           ? { environment: claim.request.target.environment }
           : {}),

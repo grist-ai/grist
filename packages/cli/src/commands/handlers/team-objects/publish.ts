@@ -4,6 +4,7 @@ import fs from "node:fs"
 import path from "node:path"
 import { Effect, Option } from "effect"
 import {
+  buildActorPolicyObject,
   buildAgentDefinitionObject,
   buildCodeMapObject,
   buildBotObject,
@@ -46,11 +47,23 @@ function graphGeneratorVersion(content: string): string {
 }
 
 /** Which JSON definition kind a `.json` file carries, by its shape. */
-function sniffJsonDefinitionKind(content: string): "listener" | "workflow" | "bot" {
+function sniffJsonDefinitionKind(content: string): "listener" | "workflow" | "bot" | "actor_policy" {
   try {
     const parsed: unknown = JSON.parse(content)
     if (!parsed || typeof parsed !== "object" || Array.isArray(parsed)) return "workflow"
     const record = parsed as Record<string, unknown>
+    // An actor policy (UNI spec §9) is the one carrying governance
+    // lists or a metered cap — and none of the fields that make a
+    // document a bot, a listener or a workflow.
+    if (
+      ("deny" in record || "allow" in record || "metered_cap_usd" in record) &&
+      !("agent" in record) &&
+      !("standing_instructions" in record) &&
+      !("trigger" in record) &&
+      !("steps" in record)
+    ) {
+      return "actor_policy"
+    }
     // A bot definition (bot spec v1 §4) is the one carrying standing
     // instructions for a named agent — no other kind has the field.
     if ("standing_instructions" in record || "agent" in record) return "bot"
@@ -183,7 +196,9 @@ export default Runtime.handler(Commands.commands["team-objects"].commands.publis
                 })
               : kind === "bot"
                 ? buildBotObject({ ...shared, content, fallbackName })
-                : buildAgentDefinitionObject({ ...shared, content, fallbackName, branch })
+                : kind === "actor_policy"
+                  ? buildActorPolicyObject({ ...shared, content })
+                  : buildAgentDefinitionObject({ ...shared, content, fallbackName, branch })
 
     // Wire the supersedes the queue will use (the line's last known
     // head; for a first branch publish, the main head it forks from)
