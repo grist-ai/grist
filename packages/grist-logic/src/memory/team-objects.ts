@@ -1,5 +1,6 @@
 import { createHash, randomBytes } from "node:crypto"
 import path from "node:path"
+import { agentAdapterValid, parseAgentAdapter } from "../actors.js"
 import { gatewayAuthHeaders, loadInviteConfig } from "../invite-config.js"
 import { gristLog, gristWarn } from "../debug.js"
 import { PUBLIC_RUNGS } from "../rung.js"
@@ -512,6 +513,13 @@ export function validateTeamObject(object: TeamObjectWire): string | undefined {
     }
     if (!object.supersedes) return "invalid_branch"
   }
+  if (object.metadata.adapter !== undefined) {
+    // Adapter blocks (UNI spec §4.2) belong only on agent
+    // definitions, the kind they extend; any other kind carrying
+    // one, and a malformed block on a definition, is refused.
+    if (object.kind !== "agent_definition") return "invalid_adapter"
+    if (!agentAdapterValid(object.metadata.adapter)) return "invalid_adapter"
+  }
   if (object.kind === "artifact") {
     // Provenance shape only (filesystem spec v1 §5): that the named
     // memory entry / session exists for the team is the gateway's
@@ -645,6 +653,19 @@ export function buildAgentDefinitionObject(input: {
   const ceiling = frontmatter.fields.rung_ceiling ?? frontmatter.fields["rung-ceiling"]
   if (ceiling) metadata.rung_ceiling = ceiling
   if (frontmatter.fields.mode) metadata.mode = frontmatter.fields.mode
+  if (frontmatter.fields.adapter_driver || frontmatter.fields.adapter_tier) {
+    const capabilities = parseStringList(
+      frontmatter.fields.adapter_capabilities,
+      frontmatter.lists.adapter_capabilities ?? [],
+    )
+    metadata.adapter = {
+      tier: frontmatter.fields.adapter_tier,
+      driver: frontmatter.fields.adapter_driver,
+      cost_class: frontmatter.fields.adapter_cost_class,
+      capabilities,
+      ...(frontmatter.fields.adapter_command ? { command: frontmatter.fields.adapter_command } : {}),
+    }
+  }
   return {
     id: input.id,
     kind: "agent_definition",
@@ -877,6 +898,14 @@ export function renderAgentDefinitionFile(object: {
   }
   if (typeof object.metadata.rung_ceiling === "string" && object.metadata.rung_ceiling) {
     lines.push(`rung_ceiling: ${yamlScalar(object.metadata.rung_ceiling)}`)
+  }
+  const adapter = parseAgentAdapter(object.metadata.adapter)
+  if (adapter) {
+    lines.push(`adapter_tier: ${adapter.tier}`)
+    lines.push(`adapter_driver: ${adapter.driver}`)
+    lines.push(`adapter_cost_class: ${adapter.cost_class}`)
+    lines.push(`adapter_capabilities: [${adapter.capabilities.join(", ")}]`)
+    if (adapter.command) lines.push(`adapter_command: ${yamlScalar(adapter.command)}`)
   }
   lines.push("---", object.body)
   return lines.join("\n")
