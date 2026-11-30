@@ -16,6 +16,7 @@ import {
   detectVerifyCommand,
   failedApproachesFromHits,
   failedApproachesFromRecords,
+  gateDisplayLine,
   loadTeamSyncState,
   mergeRecallHits,
   parseAgentAdapter,
@@ -32,6 +33,7 @@ import {
   type ActorRun,
   type AgentAdapter,
   type FailedApproach,
+  type GateDecisionSource,
   type MemoryHit,
   type OutcomeGrade,
 } from "@grist-ai/logic"
@@ -95,6 +97,12 @@ import { errorMessage } from "../util/error"
  * memory store. The grade rides in session metadata
  * (`outcome_grade`) and the conversation view reads it back onto the
  * outcome item, the same additive path the actor name took.
+ *
+ * S-UNI3 — Gate v2: this spine is also where Auto and pinned runs
+ * land (see run/gate.ts and the run handler). How the actor came to
+ * run rides in the input's `gate` field and is recorded the same
+ * additive way (`gate_source`, `gate_reason` in session metadata,
+ * the `gate` object in the JSON result).
  */
 
 export type ActorRunInput = {
@@ -104,6 +112,14 @@ export type ActorRunInput = {
   conversation?: string
   title?: string
   format: "default" | "json"
+  /**
+   * How this actor came to run (S-UNI3): an explicit `--actor` pick,
+   * a conversation pin, or the gate's Auto decision, with the
+   * decision's one-line reason. Recorded in session metadata
+   * (`gate_source`, `gate_reason`) and the JSON result; Auto and pin
+   * decisions are also shown before the run starts in attended use.
+   */
+  gate?: { source: GateDecisionSource; reason: string }
 }
 
 type ResolvedActor = {
@@ -198,6 +214,13 @@ export async function runExternalActor(input: ActorRunInput): Promise<void> {
     packet,
   })
 
+  // Gate v2 (§7): an Auto or pinned pick is shown before the run
+  // starts in attended use. An explicit --actor pick was the user's
+  // own keystroke; it needs no announcement and gets none.
+  if (input.gate && input.gate.source !== "explicit" && input.format === "default") {
+    UI.println(UI.Style.TEXT_DIM + gateDisplayLine(resolved.name, input.gate.reason))
+  }
+
   const controller = new AbortController()
   const onInterrupt = () => controller.abort()
   process.on("SIGINT", onInterrupt)
@@ -251,6 +274,7 @@ export async function runExternalActor(input: ActorRunInput): Promise<void> {
     ended,
     grade,
     handoff: { rendering: invocation.rendering, packet: packetPath },
+    ...(input.gate ? { gate: input.gate } : {}),
   })
   if (!recorded) return
 
@@ -265,6 +289,9 @@ export async function runExternalActor(input: ActorRunInput): Promise<void> {
         driver: resolved.adapter.driver,
         status: outcome.status,
         grade,
+        ...(input.gate
+          ? { gate: { source: input.gate.source, chosen: resolved.name, reason: input.gate.reason } }
+          : {}),
         handoff: { rendering: invocation.rendering, packet: packetPath },
         text: outcome.text,
         ...(outcome.externalSessionID ? { externalSessionID: outcome.externalSessionID } : {}),
@@ -446,6 +473,7 @@ async function recordSession(
     ended: number
     grade: OutcomeGrade
     handoff: { rendering: string; packet: string }
+    gate?: { source: GateDecisionSource; reason: string }
   },
 ): Promise<string | undefined> {
   const { resolved, outcome } = args
@@ -464,6 +492,7 @@ async function recordSession(
         handoff_rendering: args.handoff.rendering,
         handoff_packet: args.handoff.packet,
         outcome_grade: args.grade,
+        ...(args.gate ? { gate_source: args.gate.source, gate_reason: args.gate.reason } : {}),
         ...(outcome.externalSessionID ? { actor_session: outcome.externalSessionID } : {}),
       },
       cost: outcome.costUSD ?? 0,

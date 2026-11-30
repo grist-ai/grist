@@ -598,6 +598,26 @@ const Root = Spec.make(typeof OPENCODE_CLI_NAME === "string" ? OPENCODE_CLI_NAME
             ),
           },
         }),
+        Spec.make("pin", {
+          description:
+            "Show, set, or clear a conversation's actor pin (Gate v2). With --actor <name>, Auto runs in this conversation use that actor (or 'native' for the native loop) until the pin is cleared; a pin is never overridden by the gate, and --actor on a single run still overrides the pin for that run only",
+          params: {
+            ...ServerParams,
+            id: Argument.String("id").pipe(Argument.withDescription("Conversation id (see: grist conversation list)")),
+            actor: Flag.String("actor").pipe(
+              Flag.withDescription("Actor to pin the conversation to, by agent definition name (see: grist actors list), or 'native'"),
+              Flag.optional,
+            ),
+            clear: Flag.Boolean("clear").pipe(
+              Flag.withDescription("Clear the conversation's pin, returning it to Auto"),
+              Flag.withDefault(false),
+            ),
+            format: Flag.Literals("format", ["table", "json"]).pipe(
+              Flag.withDescription("Output format"),
+              Flag.withDefault("table"),
+            ),
+          },
+        }),
       ],
     }),
     Spec.make("actors", {
@@ -614,6 +634,16 @@ const Root = Spec.make(typeof OPENCODE_CLI_NAME === "string" ? OPENCODE_CLI_NAME
         }),
         Spec.make("list", {
           description: "List registered external actors from the local team-objects mirror",
+          params: {
+            format: Flag.Literals("format", ["default", "json"]).pipe(
+              Flag.withDescription("Output format"),
+              Flag.withDefault("default"),
+            ),
+          },
+        }),
+        Spec.make("decisions", {
+          description:
+            "Show Gate v2's recorded actor decisions for this project, newest first: which actor was picked (Auto, pin, or explicit), why, and what was considered",
           params: {
             format: Flag.Literals("format", ["default", "json"]).pipe(
               Flag.withDescription("Output format"),
@@ -816,7 +846,13 @@ const Root = Spec.make(typeof OPENCODE_CLI_NAME === "string" ? OPENCODE_CLI_NAME
         agent: Flag.String("agent").pipe(Flag.withDescription("Agent to use"), Flag.optional),
         actor: Flag.String("actor").pipe(
           Flag.withDescription(
-            "Run with a registered external actor instead of the native loop, by agent definition name (see: grist actors list); new sessions only",
+            "Run with a registered external actor instead of the native loop, by agent definition name (see: grist actors list); new sessions only. Without it, Gate v2 decides (Auto): a conversation pin wins, else the gate scores the registered actors and the native actor, shows its pick and reason, and logs the decision (see: grist actors decisions)",
+          ),
+          Flag.optional,
+        ),
+        needs: Flag.String("needs").pipe(
+          Flag.withDescription(
+            "Comma-separated capability tags this task requires (see: grist actors list for what actors declare); the gate only picks an actor declaring all of them. The native actor can take any task",
           ),
           Flag.optional,
         ),
