@@ -42,18 +42,21 @@ function formatView(view: GristConversationView) {
 }
 
 function formatItem(item: GristConversationView["stream"][number]): string {
+  // Actor attribution (S-UNI1): items from an external run name their
+  // actor; native items carry none and render exactly as before.
+  const actor = item.actor ? ` (actor ${item.actor})` : ""
   switch (item.kind) {
     case "user":
-      return `user: ${item.text ?? ""}`
+      return `user${actor}: ${item.text ?? ""}`
     case "message":
-      return `assistant: ${item.text ?? ""}`
+      return `assistant${actor}: ${item.text ?? ""}`
     case "outcome":
-      return `outcome: ${item.status ?? ""}`
+      return `outcome${actor}: ${item.status ?? ""}`
     case "question":
-      return `question: ${item.reason ?? "approval requested"}`
+      return `question${actor}: ${item.reason ?? "approval requested"}`
     case "files":
-      return `files: ${(item.files ?? []).join(", ")}`
+      return `files${actor}: ${(item.files ?? []).join(", ")}`
     case "lifecycle":
-      return `lifecycle: ${item.event ?? ""}`
+      return `lifecycle${actor}: ${item.event ?? ""}`
   }
 }
