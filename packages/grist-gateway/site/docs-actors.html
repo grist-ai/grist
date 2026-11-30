@@ -1,0 +1,126 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Actors: the universal interface — Grist docs</title>
+<link rel="icon" href="/favicon.svg" type="image/svg+xml">
+<link rel="apple-touch-icon" href="/apple-touch-icon.png">
+<link rel="preconnect" href="https://fonts.googleapis.com">
+<link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
+<link href="https://fonts.googleapis.com/css2?family=Inter:wght@400;520;560;650;680&display=swap" rel="stylesheet">
+<link rel="stylesheet" href="/site.css">
+</head>
+<body>
+<header class="nav"><div class="wrap nav-in">
+<a class="mark" href="/" aria-label="Grist">
+        <svg class="wordmark" xmlns="http://www.w3.org/2000/svg" viewBox="0 0 156 42" fill="none" aria-hidden="true">
+          <g fill="currentColor">
+            <path d="M0 6H24V12H6V30H24V36H0V6ZM18 18H24V24H12V18H18Z" />
+            <path d="M36 6H54V12H42V18H54V24H48V18H42V36H36V6ZM48 24H54V36H48V24Z" />
+            <path d="M66 6H72V36H66V6Z" />
+            <path d="M84 6H108V12H90V18H108V36H84V30H102V24H84V6Z" />
+            <path d="M120 6H156V12H141V36H135V12H120V6Z" />
+          </g>
+        </svg>
+      </a>
+<nav class="nav-links">
+  <a href="/#concepts">Concepts</a>
+  <a href="/docs">Docs</a>
+  <a href="https://github.com/grist-ai/grist">GitHub</a><a class="star-chip" href="https://github.com/grist-ai/grist" aria-label="Star Grist on GitHub"><svg viewBox="0 0 16 16" aria-hidden="true"><path d="M8 1.5l2.05 4.15 4.58.67-3.31 3.23.78 4.56L8 12.02l-4.1 2.09.78-4.56L1.37 6.32l4.58-.67L8 1.5z"/></svg><span data-gh-stars>star</span></a>
+  <a class="btn ghost" href="/login">Sign in</a>
+  <a class="btn accent" href="/#get-started">Get started</a>
+</nav>
+</div></header>
+<div class="wrap docs-layout">
+    <aside class="docs-side">
+    <a href="/docs">Docs home</a>
+    <b>[ start ]</b>
+    <a href="/docs/quickstart">Quickstart</a>
+    <b>[ concepts ]</b>
+    <a href="/docs/concepts">Concepts overview</a>
+    <a href="/docs/gate">The Jev gate</a>
+    <a href="/docs/ladder">The ladder</a>
+    <a href="/docs/specialists">Specialists</a>
+    <a href="/docs/solpi">SoL-Pi</a>
+    <a href="/docs/memory">Verified memory</a>
+    <a href="/docs/dreaming">Dreaming & calibration</a>
+    <a href="/docs/codemap">Code map</a>
+    <a href="/docs/actors" class="on">Actors</a>
+    <b>[ guides ]</b>
+    <a href="/docs/gateway">Gateway & keys</a>
+    <a href="/docs/cli">CLI reference</a>
+    <a href="/docs/desktop">Desktop</a>
+    <a href="/docs/enterprise">Enterprise</a>
+    <a href="/docs/skills">Skills</a>
+    <a href="/docs/mcp">MCP gateway</a>
+    <b>[ more ]</b>
+    <a href="/docs/releases">Release notes</a>
+    <a href="/docs/faq">FAQ</a>
+    </aside>
+  <main class="prose">
+<p class="kicker">[ docs &middot; concepts ]</p>
+<h1>Actors: the universal interface</h1>
+<p class="lede">Grist is a layer under the coding agents you already use. An external agent, Claude Code, Codex, OpenCode, Hermes, or OpenClaw, registers as an <strong>actor</strong>: Grist drives it in the same conversations as its own loop, grades every outcome itself, and carries the learning between actors. The agents are replaceable; the memory, the grading, and the audit trail are Grist&rsquo;s.</p>
+<h2>Registering an actor</h2>
+<p>An actor is an agent definition in the <a href="/docs/gateway">team filesystem</a> with an adapter block in its frontmatter. The block declares the tier (<code>local_cli</code>), the driver, the cost class, and the capability tags the actor offers:</p>
+<pre><code>---
+description: Claude Code, driven by Grist
+adapter_tier: local_cli
+adapter_driver: claude_code
+adapter_cost_class: subscription_sunk
+adapter_capabilities: [code.edit]
+---
+You are working inside a Grist conversation. Follow the handoff packet.</code></pre>
+<p>Publish it like any other team object, then confirm what Grist can see:</p>
+<pre><code>grist team-objects publish claude-actor.md --kind agent_definition
+grist actors detect   # which known agent CLIs are installed here
+grist actors list     # which actors are registered</code></pre>
+<p><code>actors detect</code> reports presence and version only. It never reads another tool&rsquo;s credentials or login state; each actor runs with its own login, on your machine, exactly as it would without Grist.</p>
+<h2>Running one</h2>
+<pre><code>grist run --actor claude-actor "Fix the flaky upload test" --format json
+grist run --needs code.review,code.edit "Review the sync change"
+grist conversation show &lt;id&gt;   # items are tagged with the actor that ran them</code></pre>
+<p>An explicit <code>--actor</code> runs that actor for that run. On a plain run with actors registered, the gate decides (Auto, below). External runs are recorded through the same session and conversation machinery as native runs, with the actor&rsquo;s name, driver, tier, and cost class in the session metadata.</p>
+<h2>Every outcome is graded by Grist</h2>
+<p>No actor grades its own homework. When an external run finishes, Grist compares the repo before and after, then re-runs the repo&rsquo;s own check (the same verify command native runs use) when there is a real change to judge:</p>
+<table>
+  <tr><th>Grade</th><th>Meaning</th></tr>
+  <tr><td><strong>Verified</strong></td><td>Grist re-ran the checks and they passed over at least one changed file. The lesson enters verified memory with the actor&rsquo;s provenance.</td></tr>
+  <tr><td><strong>Attested</strong></td><td>The agent reported success but Grist could not re-check it (no check available, or nothing changed). Kept in a separate store, shown to later actors under a heading that says it is unverified, and never served as verified memory.</td></tr>
+  <tr><td><strong>Failed</strong></td><td>The post-run check failed. Recorded at full strength as a failed approach, even when the actor claimed success, so the next actor sees it and skips it.</td></tr>
+</table>
+<p>There is no pre-run baseline: a check that fails after a run grades the run failed, and the record says the check failed after the run, not that the actor caused the breakage.</p>
+<h2>Handoff packets</h2>
+<p>When work moves between actors, including from Grist&rsquo;s native loop to an external one, the receiving actor gets a handoff packet assembled for that run: the goal, the decisions made so far, the artifacts, the code map snapshot with its commit, the recalled verified memory, and the failed approaches to avoid. Attested material rides along only under its own clearly labelled heading. The packet is stored with the run, so the transfer itself is auditable, and it is delivered through each driver&rsquo;s real instruction channel where one exists, never by overwriting the agent&rsquo;s own config files.</p>
+<h2>Gate v2: routing between actors</h2>
+<p>The gate&rsquo;s model routing is unchanged. Above it, an actor scoring pass picks who runs. Hard eligibility comes first: the actor must have a runner, its CLI must be detected on this machine, and it must declare every capability tag the task requires (<code>--needs</code>; without it, the tag filter is neutral). Eligible actors are then ranked by, in order:</p>
+<ul>
+  <li><strong>Usage limits.</strong> An actor whose latest verified outcome was a usage-limit failure is demoted below all others until a later verified success clears it.</li>
+  <li><strong>Verified track record.</strong> Verified successes minus verified failures, scoped to this repo.</li>
+  <li><strong>Cost class.</strong> Local and free first, then subscription (already paid for), then metered API. The native actor is honestly ranked as metered, and a metered-only win says so in its reason.</li>
+  <li><strong>Attested count</strong>, as a weak tiebreak only. It never outweighs a verified difference.</li>
+</ul>
+<p>Every decision, Auto, pin, or explicit, is appended to a local decision log with the candidates considered and a one-line reason. Read it with <code>grist actors decisions</code>. A conversation can be pinned to one actor with <code>grist conversation pin &lt;id&gt; --actor &lt;name&gt;</code>; a pin wins over Auto absolutely, and an explicit <code>--actor</code> still overrides the pin for a single run.</p>
+<h2>Team actor policy</h2>
+<p>A team can publish an <code>actor_policy</code> object (one per container) that denies named actors and sets a ceiling on total recorded metered spend. Policy is the gate&rsquo;s first filter, and the run spine refuses a denied or over-cap actor before anything spawns, on every surface: Auto, explicit, pin, and unattended runs claimed from listeners and bots. Policy changes require the account holder&rsquo;s own credential and team owner or container admin rights, and every refusal leaves a record. Policy is governance plus audit: it binds Grist&rsquo;s own surfaces, and it is stated plainly in the code that it is not a sandbox against the owner of the machine.</p>
+<h2>Honest limits</h2>
+<ul>
+  <li><strong>Actors run with their own logins and their own tool calls.</strong> Grist starts the CLI, hands it the packet, and grades the result. It does not mediate the external CLI&rsquo;s internal tool calls, so an external actor&rsquo;s mid-run permission prompts are that tool&rsquo;s own, not Grist&rsquo;s inbox.</li>
+  <li><strong>Cost is recorded only when the actor reports it.</strong> Some actors report tokens but no price; Grist records the tokens and leaves the cost absent rather than inventing a number. Subscription actors carry no Grist-visible spend at all.</li>
+  <li><strong>Quota is labelled unknown.</strong> Grist does not pretend to know an actor&rsquo;s remaining plan quota. The only quota fact the gate uses is a recorded usage-limit failure.</li>
+  <li><strong>Capabilities are declared, not emulated.</strong> An actor is only ever offered work matching what its registration declares; Grist does not fake a capability a driver does not have.</li>
+</ul>
+<div class="callout"><p>Registrations and policy sync through the team filesystem; conversations stay local, as they always have. See the <a href="/docs/mcp">MCP gateway</a> for how the same memory and skills are served to agents that Grist does not drive.</p></div>
+    <nav class="pager"><a href="/docs/codemap">&larr; Code map</a><a href="/docs/gateway">Gateway & keys &rarr;</a></nav>
+  </main>
+</div>
+<footer><div class="wrap foot">
+  <nav><b>product</b><a href="/#concepts">Concepts</a><a href="/docs">Docs</a><a href="/download/grist-desktop-mac-arm64.dmg">Download for macOS</a><a href="https://github.com/grist-ai/grist">GitHub</a></nav>
+  <nav><b>docs</b><a href="/docs/quickstart">Quickstart</a><a href="/docs/gate">The Jev gate</a><a href="/docs/memory">Verified memory</a><a href="/docs/cli">CLI reference</a></nav>
+  <nav><b>legal</b><a href="/privacy">Privacy Policy</a><a href="/terms">Terms of Use</a><a href="/acceptable-use">Acceptable Use Policy</a><a href="/cookies">Cookie Policy</a></nav>
+  <p class="fine">Grist is free for personal and noncommercial use. Inference runs on your own provider key. Questions: <a href="mailto:admin@gristcode.tech">admin@gristcode.tech</a></p>
+</div></footer>
+<script src="/site.js" defer></script>
+</body>
+</html>
