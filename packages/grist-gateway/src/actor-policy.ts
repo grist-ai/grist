@@ -23,6 +23,12 @@
  *   accounted from real recorded costs in graded outcomes — never
  *   from estimates. A metered run whose driver reported no cost
  *   contributes usage counts, not invented dollars.
+ * - `deny_mcp_servers` / `deny_mcp_tools` / `deny_mcp_effects`
+ *   (S-MCPG3, MCP spec §5 rule 3): the container's deny rules for
+ *   brokered upstream MCP tools — a whole server, a single tool, or
+ *   a whole effects class. The same object carries them because the
+ *   policy chain is the container's one governance document; the
+ *   local MCP endpoint enforces them, the gateway admits them.
  *
  * Enforcement boundary, stated plainly: policy is enforced by Grist
  * clients and surfaces (the gate's hard filter, the `grist run
@@ -41,6 +47,17 @@ export type ActorPolicy = {
   /** Cap on total recorded metered spend (USD) across all actors on
    * the container. Absent means no cap. */
   metered_cap_usd?: number
+  /** Brokered upstream MCP servers (S-MCPG3, MCP spec §5 rule 3)
+   * denied to this container's callers, by registration name. A
+   * denied server's tools are not listed to the container at all. */
+  deny_mcp_servers?: string[]
+  /** Single brokered tools denied to this container's callers, as
+   * `<server>/<tool>`: the registration name, a slash, the tool's
+   * own upstream name. */
+  deny_mcp_tools?: string[]
+  /** Whole effects classes of brokered tools denied to this
+   * container's callers (MCP spec §5 rule 3). */
+  deny_mcp_effects?: string[]
 }
 
 /** The one canonical chain name for a container's policy object. */
@@ -50,6 +67,11 @@ const MAX_NAMES = 64
 /** Registration names are filesystem object names (TEAM_OBJECT_NAME). */
 const OBJECT_NAME = /^[a-z0-9][a-z0-9._-]{0,63}$/
 const MAX_CAP_USD = 1_000_000
+/** A denied brokered tool, `<server>/<tool>` (S-MCPG3). */
+const MCP_TOOL_REF = /^[a-z0-9][a-z0-9._-]{0,63}\/[A-Za-z0-9][A-Za-z0-9._-]{0,127}$/
+/** The brokered effects classes (MCP spec §5), mirrored here so the
+ * policy document validates without importing the broker's module. */
+const MCP_EFFECTS_CLASSES = ["read", "write_local", "write_external", "send", "deploy", "spend"]
 
 function record(value: unknown): Record<string, unknown> | undefined {
   if (!value || typeof value !== "object" || Array.isArray(value)) return undefined
@@ -98,11 +120,45 @@ export function parseActorPolicy(body: string): ActorPolicy | undefined {
     }
     meteredCapUsd = cap
   }
+
+  const denyMcpServers =
+    definition.deny_mcp_servers === undefined ? undefined : nameList(definition.deny_mcp_servers)
+  if (definition.deny_mcp_servers !== undefined && !denyMcpServers) return undefined
+  let denyMcpTools: string[] | undefined
+  if (definition.deny_mcp_tools !== undefined) {
+    if (!Array.isArray(definition.deny_mcp_tools) || definition.deny_mcp_tools.length > MAX_NAMES) {
+      return undefined
+    }
+    const seen = new Set<string>()
+    for (const ref of definition.deny_mcp_tools) {
+      if (typeof ref !== "string" || !MCP_TOOL_REF.test(ref) || seen.has(ref)) return undefined
+      seen.add(ref)
+    }
+    denyMcpTools = definition.deny_mcp_tools as string[]
+  }
+  let denyMcpEffects: string[] | undefined
+  if (definition.deny_mcp_effects !== undefined) {
+    if (!Array.isArray(definition.deny_mcp_effects) || definition.deny_mcp_effects.length > MCP_EFFECTS_CLASSES.length) {
+      return undefined
+    }
+    const seen = new Set<string>()
+    for (const effects of definition.deny_mcp_effects) {
+      if (typeof effects !== "string" || !MCP_EFFECTS_CLASSES.includes(effects) || seen.has(effects)) {
+        return undefined
+      }
+      seen.add(effects)
+    }
+    denyMcpEffects = definition.deny_mcp_effects as string[]
+  }
+
   return {
     version: 1,
     ...(allow && allow.length > 0 ? { allow } : {}),
     deny,
     ...(meteredCapUsd !== undefined ? { metered_cap_usd: meteredCapUsd } : {}),
+    ...(denyMcpServers && denyMcpServers.length > 0 ? { deny_mcp_servers: denyMcpServers } : {}),
+    ...(denyMcpTools && denyMcpTools.length > 0 ? { deny_mcp_tools: denyMcpTools } : {}),
+    ...(denyMcpEffects && denyMcpEffects.length > 0 ? { deny_mcp_effects: denyMcpEffects } : {}),
   }
 }
 

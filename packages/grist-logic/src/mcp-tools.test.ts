@@ -200,7 +200,7 @@ describe("Grist tools over MCP (S-MCPG2)", () => {
     const dead = mintRunToken(dir, { scope: { container }, ttlMs: -1000 })
     const expired = callerForToken(dir, dead.token)
     expect(expired.kind).toBe("refused")
-    expect(tools.listTools(expired)).toEqual([])
+    expect(await tools.listTools(expired)).toEqual([])
     const call = await tools.callTool(expired, "memory_recall", { query: "widget" })
     expect(call.isError).toBe(true)
 
@@ -234,7 +234,7 @@ describe("Grist tools over MCP (S-MCPG2)", () => {
     const tools = provider(dir)
     const { token } = mintRunToken(dir, { scope: { container, tools: ["memory_recall"] } })
     const caller = callerForToken(dir, token)
-    expect(tools.listTools(caller).map((tool) => tool.name)).toEqual(["memory_recall"])
+    expect((await tools.listTools(caller)).map((tool) => tool.name)).toEqual(["memory_recall"])
     const call = await tools.callTool(caller, "outcome_propose", { summary: "planted" })
     expect(call.isError).toBe(true)
     expect(JSON.parse(call.content[0]!.text).error).toContain("outside this token's scope")

@@ -58,6 +58,7 @@ export type TeamObjectKind =
   | "code_map"
   | "bot"
   | "actor_policy"
+  | "mcp_server"
 
 /** One object version as it travels the push/pull wire (filesystem spec v1 §6). */
 export type TeamObjectWire = {

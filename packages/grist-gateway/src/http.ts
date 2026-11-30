@@ -45,6 +45,7 @@ import { parseWorkflowDefinition, workflowRunEnvelopes } from "./workflows.js"
 import { parseBotDefinition } from "./bots.js"
 import { parseAgentAdapter } from "./actors.js"
 import { ACTOR_POLICY_OBJECT_NAME, parseActorPolicy } from "./actor-policy.js"
+import { parseMcpServerRegistration } from "./mcp-servers.js"
 import type { ListenerBotBinding } from "./store.js"
 import { findSecretKind } from "./secrets-scan.js"
 import { canonicalApiKey } from "./codes.js"
@@ -219,6 +220,8 @@ const TEAM_OBJECT_BODY_CAPS: Record<TeamObjectKind, number> = {
   bot: 32 * 1024,
   // Actor policy documents likewise (universal interface spec §9, S-UNI5).
   actor_policy: 32 * 1024,
+  // MCP server registrations likewise (MCP spec §4.5, S-MCPG3).
+  mcp_server: 32 * 1024,
 }
 const TEAM_OBJECTS_PUSH_MAX_BYTES = 4 * 1024 * 1024
 const TEAM_OBJECT_NAME = /^[a-z0-9][a-z0-9._-]{0,63}$/
@@ -246,6 +249,7 @@ const TEAM_OBJECT_KINDS: readonly TeamObjectKind[] = [
   "code_map",
   "bot",
   "actor_policy",
+  "mcp_server",
 ]
 /**
  * Webhook intake (next-block spec §6.1): deliveries are capped at 1 MB
@@ -1495,7 +1499,9 @@ export function createGateway(opts: GatewayOptions = {}) {
                 ? botSchemaError(body)
                 : kind === "actor_policy"
                   ? actorPolicySchemaError(body)
-                  : listenerSchemaError(body)
+                  : kind === "mcp_server"
+                    ? mcpServerSchemaError(body)
+                    : listenerSchemaError(body)
     if (schemaError) return fail(schemaError, container)
     return { ok: true, input: { id, kind, container, name, body, metadata, supersedes } }
   }
@@ -1689,6 +1695,81 @@ export function createGateway(opts: GatewayOptions = {}) {
         grants: store.listTeamContainerAcls(mine.team.id, container),
         your_access: store.teamContainerAccess(mine.team.id, container, uid),
       })
+    }
+
+    if (pathname === "/v1/team-objects/mcp-status") {
+      // Upstream MCP description state (S-MCPG3, MCP spec §4.5): a
+      // member's local endpoint reports the tool description hashes
+      // it baselined for one registered server, and whether any have
+      // changed, so the change is visible in the dashboard. Hashes
+      // and statuses only: no descriptions, no arguments, and never
+      // a credential value (registrations carry names only, and a
+      // report has no field a value could ride in on). The team is
+      // the caller's own, derived from membership.
+      if (invite.keyKind === "connector") {
+        return json(403, { error: "connector keys cannot report MCP server status" })
+      }
+      if (!mine) return json(403, { error: "an account with a team is required" })
+      const body = await readJson(req)
+      const container = typeof body?.container === "string" ? body.container : ""
+      const name = typeof body?.name === "string" ? body.name : ""
+      if (!container || container.length > 256 || !TEAM_OBJECT_NAME.test(name)) {
+        return json(400, { error: "container and a valid server name are required" })
+      }
+      const registrationId =
+        typeof body?.registration_id === "string" && body.registration_id.length <= 128
+          ? body.registration_id
+          : undefined
+      const rawTools = Array.isArray(body?.tools) ? body.tools : undefined
+      if (!rawTools || rawTools.length > 256) {
+        return json(400, { error: "tools must be an array of at most 256 entries" })
+      }
+      const tools: { tool: string; description_hash: string; seen_hash?: string; status: string }[] = []
+      for (const raw of rawTools) {
+        if (!raw || typeof raw !== "object" || Array.isArray(raw)) {
+          return json(400, { error: "invalid tool status entry" })
+        }
+        const entry = raw as Record<string, unknown>
+        const hash = (value: unknown) =>
+          typeof value === "string" && /^[0-9a-f]{64}$/.test(value) ? value : undefined
+        const descriptionHash = hash(entry.description_hash)
+        const seenHash = entry.seen_hash === undefined ? undefined : hash(entry.seen_hash)
+        if (
+          typeof entry.tool !== "string" ||
+          entry.tool.length === 0 ||
+          entry.tool.length > 128 ||
+          !descriptionHash ||
+          (entry.seen_hash !== undefined && !seenHash) ||
+          (entry.status !== "current" && entry.status !== "changed")
+        ) {
+          return json(400, { error: "invalid tool status entry" })
+        }
+        tools.push({
+          tool: entry.tool,
+          description_hash: descriptionHash,
+          ...(seenHash ? { seen_hash: seenHash } : {}),
+          status: entry.status,
+        })
+      }
+      store.reportMcpServerStatus(mine.team.id, uid, {
+        container,
+        name,
+        ...(registrationId ? { registrationId } : {}),
+        tools,
+      })
+      return json(200, { ok: true })
+    }
+
+    if (pathname === "/v1/team-objects/mcp-status/list") {
+      // The dashboard's read of the same state (S-MCPG3): the
+      // caller's team only, connector keys read-only as with pull.
+      if (!mine) return json(200, { revoked: true, servers: [] })
+      const body = await readJson(req)
+      const servers = store.listMcpServerStatus(mine.team.id, {
+        ...(typeof body?.container === "string" ? { container: body.container } : {}),
+        ...(typeof body?.name === "string" ? { name: body.name } : {}),
+      })
+      return json(200, { servers })
     }
 
     if (pathname === "/v1/team-objects/push") {
@@ -3093,6 +3174,10 @@ function botSchemaError(body: string): string | undefined {
  */
 function actorPolicySchemaError(body: string): string | undefined {
   return parseActorPolicy(body) ? undefined : "invalid_schema"
+}
+
+function mcpServerSchemaError(body: string): string | undefined {
+  return parseMcpServerRegistration(body) ? undefined : "invalid_schema"
 }
 
 /**

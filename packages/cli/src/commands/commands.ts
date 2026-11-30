@@ -277,6 +277,7 @@ const Root = Spec.make(typeof OPENCODE_CLI_NAME === "string" ? OPENCODE_CLI_NAME
               "code_map",
               "bot",
               "actor_policy",
+              "mcp_server",
             ]).pipe(
               Flag.withDescription("Object kind (inferred from the path when omitted)"),
               Flag.optional,
@@ -763,6 +764,42 @@ const Root = Spec.make(typeof OPENCODE_CLI_NAME === "string" ? OPENCODE_CLI_NAME
               description: "End a run-scoped token now (run end or revocation); it is dead from this moment even inside its TTL",
               params: {
                 id: Argument.String("id").pipe(Argument.withDescription("Token id, from grist mcp token list")),
+                format: Flag.Literals("format", ["default", "json"]).pipe(
+                  Flag.withDescription("Output format"),
+                  Flag.withDefault("default"),
+                ),
+              },
+            }),
+          ],
+        }),
+        Spec.make("upstream", {
+          description:
+            "Upstream MCP servers the local endpoint brokers (S-MCPG3): registered once as team filesystem objects (kind mcp_server, environment variable names only, never values), their tools served namespaced beside the Grist tools. A tool whose description changed since it was first seen is paused until a human acknowledges the change here",
+          commands: [
+            Spec.make("list", {
+              description:
+                "List the registered upstream servers this endpoint brokers, with the description state the endpoint has recorded for their tools (current, or changed and paused)",
+              params: {
+                format: Flag.Literals("format", ["default", "json"]).pipe(
+                  Flag.withDescription("Output format"),
+                  Flag.withDefault("default"),
+                ),
+              },
+            }),
+            Spec.make("ack", {
+              description:
+                "Acknowledge one upstream tool's changed description: the seen description becomes the baseline and its calls resume. Recorded in the MCP audit trail and reported to the gateway for the dashboard",
+              params: {
+                server: Argument.String("server").pipe(
+                  Argument.withDescription("Registered server name, from grist mcp upstream list"),
+                ),
+                tool: Argument.String("tool").pipe(
+                  Argument.withDescription("The upstream tool's own name (not the namespaced one)"),
+                ),
+                container: Flag.String("container").pipe(
+                  Flag.withDescription("Container the registration lives in (defaults to this repository's)"),
+                  Flag.optional,
+                ),
                 format: Flag.Literals("format", ["default", "json"]).pipe(
                   Flag.withDescription("Output format"),
                   Flag.withDefault("default"),

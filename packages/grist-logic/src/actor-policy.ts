@@ -7,7 +7,7 @@ import {
   teamGlobalObjectsRoot,
   teamObjectsRoot,
 } from "./memory/team-objects.js"
-import { loadTeamSyncState } from "./memory/team-sync.js"
+import { loadTeamSyncState, type TeamSyncState } from "./memory/team-sync.js"
 import type { MemoryRecord } from "./memory/types.js"
 
 /**
@@ -38,6 +38,15 @@ export type ActorPolicy = {
   /** Cap on total recorded metered spend (USD) across all actors on
    * the container. Absent means no cap. */
   metered_cap_usd?: number
+  /** Brokered upstream MCP servers denied to this container's
+   * callers, by registration name (S-MCPG3, MCP spec §5 rule 3). */
+  deny_mcp_servers?: string[]
+  /** Single brokered tools denied to this container's callers, as
+   * `<server>/<tool>`. */
+  deny_mcp_tools?: string[]
+  /** Whole effects classes of brokered tools denied to this
+   * container's callers. */
+  deny_mcp_effects?: string[]
 }
 
 /** The one canonical chain name for a container's policy object. */
@@ -46,6 +55,11 @@ export const ACTOR_POLICY_OBJECT_NAME = "actor-policy"
 const MAX_NAMES = 64
 const OBJECT_NAME = /^[a-z0-9][a-z0-9._-]{0,63}$/
 const MAX_CAP_USD = 1_000_000
+/** A denied brokered tool, `<server>/<tool>` (S-MCPG3). */
+const MCP_TOOL_REF = /^[a-z0-9][a-z0-9._-]{0,63}\/[A-Za-z0-9][A-Za-z0-9._-]{0,127}$/
+/** The brokered effects classes (MCP spec §5), mirrored so the
+ * policy document validates without importing the broker's module. */
+const MCP_EFFECTS_CLASSES = ["read", "write_local", "write_external", "send", "deploy", "spend"]
 
 function record(value: unknown): Record<string, unknown> | undefined {
   if (!value || typeof value !== "object" || Array.isArray(value)) return undefined
@@ -86,12 +100,70 @@ export function parseActorPolicy(body: string): ActorPolicy | undefined {
     }
     meteredCapUsd = cap
   }
+  const denyMcpServers =
+    definition.deny_mcp_servers === undefined ? undefined : nameList(definition.deny_mcp_servers)
+  if (definition.deny_mcp_servers !== undefined && !denyMcpServers) return undefined
+  let denyMcpTools: string[] | undefined
+  if (definition.deny_mcp_tools !== undefined) {
+    if (!Array.isArray(definition.deny_mcp_tools) || definition.deny_mcp_tools.length > MAX_NAMES) {
+      return undefined
+    }
+    const seen = new Set<string>()
+    for (const ref of definition.deny_mcp_tools) {
+      if (typeof ref !== "string" || !MCP_TOOL_REF.test(ref) || seen.has(ref)) return undefined
+      seen.add(ref)
+    }
+    denyMcpTools = definition.deny_mcp_tools as string[]
+  }
+  let denyMcpEffects: string[] | undefined
+  if (definition.deny_mcp_effects !== undefined) {
+    if (
+      !Array.isArray(definition.deny_mcp_effects) ||
+      definition.deny_mcp_effects.length > MCP_EFFECTS_CLASSES.length
+    ) {
+      return undefined
+    }
+    const seen = new Set<string>()
+    for (const effects of definition.deny_mcp_effects) {
+      if (typeof effects !== "string" || !MCP_EFFECTS_CLASSES.includes(effects) || seen.has(effects)) {
+        return undefined
+      }
+      seen.add(effects)
+    }
+    denyMcpEffects = definition.deny_mcp_effects as string[]
+  }
   return {
     version: 1,
     ...(allow && allow.length > 0 ? { allow } : {}),
     deny,
     ...(meteredCapUsd !== undefined ? { metered_cap_usd: meteredCapUsd } : {}),
+    ...(denyMcpServers && denyMcpServers.length > 0 ? { deny_mcp_servers: denyMcpServers } : {}),
+    ...(denyMcpTools && denyMcpTools.length > 0 ? { deny_mcp_tools: denyMcpTools } : {}),
+    ...(denyMcpEffects && denyMcpEffects.length > 0 ? { deny_mcp_effects: denyMcpEffects } : {}),
   }
+}
+
+/**
+ * Why this policy denies one brokered upstream tool to the
+ * container's callers (S-MCPG3, MCP spec §5 rule 3), or undefined
+ * when the tool may be listed and called. Server denies are judged
+ * by the caller too (a denied server's tools are not listed at
+ * all); this covers the server, the single tool, and the class.
+ */
+export function mcpToolDenial(
+  policy: ActorPolicy,
+  input: { server: string; tool: string; effects: string },
+): string | undefined {
+  if (policy.deny_mcp_servers?.includes(input.server)) {
+    return `MCP server ${input.server} is denied by team policy for this container`
+  }
+  if (policy.deny_mcp_tools?.includes(`${input.server}/${input.tool}`)) {
+    return `tool ${input.tool} on MCP server ${input.server} is denied by team policy for this container`
+  }
+  if (policy.deny_mcp_effects?.includes(input.effects)) {
+    return `tools of effects class ${input.effects} are denied by team policy for this container`
+  }
+  return undefined
 }
 
 /** Why this policy refuses the named actor, or undefined when the actor may run. */
@@ -109,6 +181,34 @@ export type LoadedActorPolicy = {
   policy: ActorPolicy
   /** The container the policy governs: this repo's own, or the team-global container. */
   container: string
+}
+
+/**
+ * One container's actor policy from a sync state's queued wires
+ * (S-MCPG3): the broker judges callers by the container they are
+ * scoped to, which is not always this repo's own container, and the
+ * materialized-file resolution in loadActorPolicy only knows this
+ * repo's. The wire scan covers any container the journal holds: the
+ * container's own latest live policy wire wins, then the
+ * team-global one. Unparsable bodies are skipped, as everywhere.
+ */
+export function actorPolicyFromState(state: TeamSyncState, container: string): ActorPolicy | undefined {
+  if (!state.enabled) return undefined
+  const superseded = new Set(
+    state.objects.pending.map((wire) => wire.supersedes).filter((id): id is string => typeof id === "string"),
+  )
+  for (const candidate of [container, TEAM_GLOBAL_CONTAINER]) {
+    const wires = state.objects.pending.filter(
+      (wire) =>
+        wire.kind === "actor_policy" &&
+        wire.name === ACTOR_POLICY_OBJECT_NAME &&
+        wire.container === candidate &&
+        !superseded.has(wire.id),
+    )
+    const policy = wires.at(-1) ? parseActorPolicy(wires.at(-1)!.body) : undefined
+    if (policy) return policy
+  }
+  return undefined
 }
 
 /**

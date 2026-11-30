@@ -228,6 +228,7 @@ export type TeamObjectKind =
   | "code_map"
   | "bot"
   | "actor_policy"
+  | "mcp_server"
 
 export type TeamObjectStatus = "active" | "flagged" | "archived"
 
@@ -843,6 +844,16 @@ export function openGatewayStore(filePath = ":memory:", opts?: { masterKey?: Buf
       updated_by TEXT NOT NULL,
       updated_at INTEGER NOT NULL,
       PRIMARY KEY (team_id, container, member_uid)
+    );
+    CREATE TABLE IF NOT EXISTS mcp_server_status (
+      team_id TEXT NOT NULL,
+      container TEXT NOT NULL,
+      server_name TEXT NOT NULL,
+      registration_id TEXT,
+      reporter_uid TEXT NOT NULL,
+      tools TEXT NOT NULL DEFAULT '[]',
+      updated_at INTEGER NOT NULL,
+      PRIMARY KEY (team_id, container, server_name)
     );
     CREATE TABLE IF NOT EXISTS webhook_deliveries (
       team_id TEXT NOT NULL,
@@ -3478,6 +3489,95 @@ export function openGatewayStore(filePath = ":memory:", opts?: { masterKey?: Buf
      * ACL-filtered like everything else. */
     getActorPolicy(teamId: string, container: string): ActorPolicy | undefined {
       return actorPolicyFor(teamId, container)
+    },
+
+    /**
+     * Upstream MCP description state (S-MCPG3, MCP spec §4.5): the
+     * local endpoint that brokers a registered server records the
+     * tool descriptions it first saw (hashes only, never the text)
+     * and reports them here, so a changed description is visible in
+     * the team's dashboard even though the endpoint and the gateway
+     * are different processes. One row per (container, server): the
+     * latest report wins, and the report carries no bodies, no
+     * arguments and no credential material of any kind.
+     */
+    reportMcpServerStatus(
+      teamId: string,
+      reporterUid: string,
+      input: {
+        container: string
+        name: string
+        registrationId?: string
+        tools: { tool: string; description_hash: string; seen_hash?: string; status: string }[]
+      },
+    ): void {
+      db.prepare(
+        `INSERT INTO mcp_server_status (team_id, container, server_name, registration_id, reporter_uid, tools, updated_at)
+         VALUES (?, ?, ?, ?, ?, ?, ?)
+         ON CONFLICT (team_id, container, server_name) DO UPDATE SET
+           registration_id = excluded.registration_id,
+           reporter_uid = excluded.reporter_uid,
+           tools = excluded.tools,
+           updated_at = excluded.updated_at`,
+      ).run(
+        teamId,
+        input.container,
+        input.name,
+        input.registrationId ?? null,
+        reporterUid,
+        JSON.stringify(input.tools),
+        Date.now(),
+      )
+    },
+
+    /** The team's reported upstream description state, for the dashboard. */
+    listMcpServerStatus(
+      teamId: string,
+      filters?: { container?: string; name?: string },
+    ): {
+      container: string
+      name: string
+      registration_id: string | null
+      tools: { tool: string; description_hash: string; seen_hash?: string; status: string }[]
+      updated_at: number
+    }[] {
+      const clauses = ["team_id = ?"]
+      const params: string[] = [teamId]
+      if (filters?.container) {
+        clauses.push("container = ?")
+        params.push(filters.container)
+      }
+      if (filters?.name) {
+        clauses.push("server_name = ?")
+        params.push(filters.name)
+      }
+      const rows = db
+        .prepare(
+          `SELECT container, server_name, registration_id, tools, updated_at FROM mcp_server_status WHERE ${clauses.join(" AND ")} ORDER BY container ASC, server_name ASC`,
+        )
+        .all(...params) as {
+        container: string
+        server_name: string
+        registration_id: string | null
+        tools: string
+        updated_at: number
+      }[]
+      return rows.map((row) => {
+        let tools: { tool: string; description_hash: string; seen_hash?: string; status: string }[] = []
+        try {
+          const parsed = JSON.parse(row.tools) as unknown
+          if (Array.isArray(parsed)) tools = parsed as typeof tools
+        } catch {
+          tools = []
+        }
+        return {
+          container: row.container,
+          name: row.server_name,
+          registration_id: row.registration_id,
+          tools,
+          updated_at: row.updated_at,
+        }
+      })
     },
 
     /**

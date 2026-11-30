@@ -22,10 +22,18 @@ export default Runtime.handler(Commands.commands.mcp.commands.token.commands.min
       ? toolsRaw.split(",").map((name) => name.trim()).filter((name) => name.length > 0)
       : undefined
     if (tools) {
-      const unknown = tools.filter((name) => !(MCP_TOOL_NAMES as readonly string[]).includes(name))
+      // A scope may name the gateway tools, and brokered upstream
+      // tools by their namespaced names (<server>__<tool>, S-MCPG3):
+      // naming one is how a run is granted a brokered tool beyond
+      // the read class its default scope already covers.
+      const brokeredName = /^[a-z0-9][a-z0-9_-]*__[A-Za-z0-9][A-Za-z0-9._-]*$/
+      const unknown = tools.filter(
+        (name) => !(MCP_TOOL_NAMES as readonly string[]).includes(name) && !brokeredName.test(name),
+      )
       if (unknown.length > 0) {
         process.stderr.write(
-          `Unknown tool name: ${unknown.join(", ")} (the gateway tools are: ${MCP_TOOL_NAMES.join(", ")})` + EOL,
+          `Unknown tool name: ${unknown.join(", ")} (the gateway tools are: ${MCP_TOOL_NAMES.join(", ")}; brokered upstream tools are named <server>__<tool>)` +
+            EOL,
         )
         process.exitCode = 1
         return

@@ -218,10 +218,13 @@ export function createMcpServer(
       }
       case "tools/list": {
         if (!options?.tools) return failure(id, METHOD_NOT_FOUND, `method not found: ${message.method}`)
+        const tools = await options.tools.listTools(caller)
         return result(id, {
-          tools: options.tools
-            .listTools(caller)
-            .map((tool) => ({ name: tool.name, description: tool.description, inputSchema: tool.inputSchema })),
+          tools: tools.map((tool) => ({
+            name: tool.name,
+            description: tool.description,
+            inputSchema: tool.inputSchema,
+          })),
         })
       }
       case "tools/call": {

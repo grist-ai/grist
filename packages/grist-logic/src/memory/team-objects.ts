@@ -1,6 +1,7 @@
 import { createHash, randomBytes } from "node:crypto"
 import path from "node:path"
 import { agentAdapterValid, parseAgentAdapter } from "../actors.js"
+import { mcpServerDefinitionValid } from "../mcp-servers.js"
 import { gatewayAuthHeaders, loadInviteConfig } from "../invite-config.js"
 import { gristLog, gristWarn } from "../debug.js"
 import { PUBLIC_RUNGS } from "../rung.js"
@@ -69,6 +70,7 @@ const BODY_CAPS: Record<TeamObjectKind, number> = {
   code_map: 256 * 1024,
   bot: 32 * 1024,
   actor_policy: 32 * 1024,
+  mcp_server: 32 * 1024,
 }
 /** Slug rule, mirrored from the gateway's admission (TEAM_OBJECT_NAME). */
 const OBJECT_NAME = /^[a-z0-9][a-z0-9._-]{0,63}$/
@@ -143,6 +145,10 @@ export function teamObjectPath(
   // governance data the enforcing clients read from the mirror,
   // like an artifact — no loader scans it, the policy reader does.
   if (object.kind === "actor_policy") return path.join(root, "actor_policy", `${object.name}.json`)
+  // MCP server registrations (S-MCPG3) materialize verbatim as JSON
+  // too: the local broker reads them from the mirror, like the
+  // policy reader reads policies.
+  if (object.kind === "mcp_server") return path.join(root, "mcp_server", `${object.name}.json`)
   return path.join(root, "artifact", object.name)
 }
 
@@ -517,6 +523,31 @@ function actorPolicyDefinitionValid(body: string): boolean {
     const cap = definition.metered_cap_usd
     if (typeof cap !== "number" || !Number.isFinite(cap) || cap < 0 || cap > 1_000_000) return false
   }
+  // Brokered MCP deny rules (S-MCPG3), mirroring the gateway parser:
+  // server names, `<server>/<tool>` refs, and effects class names.
+  if (definition.deny_mcp_servers !== undefined && !nameList(definition.deny_mcp_servers)) return false
+  if (definition.deny_mcp_tools !== undefined) {
+    const refs = definition.deny_mcp_tools
+    if (!Array.isArray(refs) || refs.length > 64) return false
+    const seen = new Set<string>()
+    for (const ref of refs) {
+      if (typeof ref !== "string" || !/^[a-z0-9][a-z0-9._-]{0,63}\/[A-Za-z0-9][A-Za-z0-9._-]{0,127}$/.test(ref)) {
+        return false
+      }
+      if (seen.has(ref)) return false
+      seen.add(ref)
+    }
+  }
+  if (definition.deny_mcp_effects !== undefined) {
+    const classes = ["read", "write_local", "write_external", "send", "deploy", "spend"]
+    const effects = definition.deny_mcp_effects
+    if (!Array.isArray(effects) || effects.length > classes.length) return false
+    const seen = new Set<string>()
+    for (const entry of effects) {
+      if (typeof entry !== "string" || !classes.includes(entry) || seen.has(entry)) return false
+      seen.add(entry)
+    }
+  }
   return true
 }
 
@@ -529,7 +560,8 @@ export function validateTeamObject(object: TeamObjectWire): string | undefined {
     object.kind !== "workflow" &&
     object.kind !== "code_map" &&
     object.kind !== "bot" &&
-    object.kind !== "actor_policy"
+    object.kind !== "actor_policy" &&
+    object.kind !== "mcp_server"
   ) {
     return "invalid_kind"
   }
@@ -634,6 +666,13 @@ export function validateTeamObject(object: TeamObjectWire): string | undefined {
     // parser above. Who may change it is the gateway's check.
     if (object.name !== "actor-policy") return "invalid_policy_name"
     return actorPolicyDefinitionValid(object.body) ? undefined : "invalid_schema"
+  }
+  if (object.kind === "mcp_server") {
+    // The registration is the body, verbatim (MCP spec §4.5) —
+    // validated by the mirror parser in mcp-servers.ts, which also
+    // refuses the fields a credential value would ride in on; the
+    // secrets scan above has already run over the body.
+    return mcpServerDefinitionValid(object.body) ? undefined : "invalid_schema"
   }
   const tools = object.metadata.tools
   if (tools !== undefined) {
@@ -862,6 +901,33 @@ export function buildActorPolicyObject(input: {
     kind: "actor_policy",
     container: input.container,
     name: "actor-policy",
+    body: input.content,
+    metadata: {},
+    supersedes: input.supersedes ?? null,
+  }
+}
+
+/**
+ * Build an MCP server registration object from a local registration
+ * file (MCP spec §4.5, S-MCPG3): the body is the JSON document
+ * verbatim, like a bot's definition, and the object takes the file's
+ * name — the name is the server's identity at the endpoint, the
+ * namespace every brokered tool carries. Whether the registration
+ * is valid is validateTeamObject's call (and the gateway's again at
+ * push); this builder only shapes the wire row.
+ */
+export function buildMcpServerObject(input: {
+  content: string
+  fallbackName: string
+  container: string
+  id: string
+  supersedes?: string | null
+}): TeamObjectWire {
+  return {
+    id: input.id,
+    kind: "mcp_server",
+    container: input.container,
+    name: input.fallbackName,
     body: input.content,
     metadata: {},
     supersedes: input.supersedes ?? null,
@@ -1401,7 +1467,8 @@ export async function pullTeamObjects(cwd: string, deps?: TeamObjectDeps): Promi
         (wire.kind === "skill" ||
           wire.kind === "agent_definition" ||
           wire.kind === "artifact" ||
-          wire.kind === "actor_policy") &&
+          wire.kind === "actor_policy" ||
+          wire.kind === "mcp_server") &&
         (!wire.status || wire.status === "active"),
     )
     const byChain = new Map<string, PulledObjectWire[]>()

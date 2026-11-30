@@ -3,6 +3,7 @@ import { EOL } from "node:os"
 import { Effect } from "effect"
 import {
   callerForToken,
+  createMcpBrokerProvider,
   createMcpServer,
   createMcpStdioSession,
   createMcpToolProvider,
@@ -19,12 +20,15 @@ import { OPENCODE_VERSION } from "../../../version"
 
 /**
  * `grist mcp serve` — the local MCP endpoint (MCP/skills gateway
- * spec §4.1, S-MCPG1 + S-MCPG2). It serves this project's team
+ * spec §4.1, S-MCPG1 + S-MCPG2 + S-MCPG3). It serves this project's team
  * skills as MCP resources (with a prompts surface) from the local
  * team sync state, at exactly the versions materialization serves,
  * plus the six Grist tools (memory_recall, failed_approaches,
  * code_map_get, filesystem_read, outcome_propose, inbox_park) over
- * the same state and stores.
+ * the same state and stores, plus the tools of every registered
+ * upstream MCP server (kind mcp_server), brokered under namespaced
+ * names with per-container deny, description-change pause and
+ * cross-boundary parking applied (spec §4.5, §5).
  *
  * Caller identity: the endpoint serves the local user's own synced
  * view. The state on disk was pulled under that user's gateway
@@ -71,7 +75,13 @@ export default Runtime.handler(Commands.commands.mcp.commands.serve, (input) =>
       listSkills: async () => listMcpSkills(await loadTeamSyncState(cwd), cwd),
       readSkill: async (ref) => readMcpSkill(await loadTeamSyncState(cwd), cwd, ref),
     }
-    const tools = createMcpToolProvider({ cwd })
+    // The tools surface is the Grist tools wrapped in the upstream
+    // broker (S-MCPG3): registered mcp_server objects' tools join
+    // the same list and call surface, namespaced, governed by the
+    // per-container deny rules, the description pause and the
+    // cross-boundary park. The broker owns its upstream connections:
+    // stdio children it spawned die when it closes, at shutdown.
+    const tools = createMcpBrokerProvider({ cwd, inner: createMcpToolProvider({ cwd }) })
 
     if (input.transport === "http") {
       const port = input.port
@@ -117,6 +127,7 @@ export default Runtime.handler(Commands.commands.mcp.commands.serve, (input) =>
         process.once("SIGTERM", () => resolve())
       })
       httpServer.close()
+      await tools.close()
       return
     }
 
@@ -151,5 +162,6 @@ export default Runtime.handler(Commands.commands.mcp.commands.serve, (input) =>
       process.stdin.on("close", () => resolve())
       process.stdin.resume()
     })
+    await tools.close()
   }),
 )
