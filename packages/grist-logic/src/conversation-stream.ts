@@ -21,15 +21,23 @@
 import { itemsFromStoredMessages, type StoredMessage, type ThreadItem } from "./thread-model.js"
 
 export type PostedItem =
-  | { kind: "user"; sessionID: string; text: string }
-  | { kind: "message"; sessionID: string; text: string }
-  | { kind: "outcome"; sessionID: string; status: "succeeded" | "failed" | "interrupted" }
-  | { kind: "question"; sessionID: string; reason?: string; rung?: string }
-  | { kind: "files"; sessionID: string; files: string[] }
-  | { kind: "lifecycle"; sessionID: string; event: string }
+  | { kind: "user"; sessionID: string; actor?: string; text: string }
+  | { kind: "message"; sessionID: string; actor?: string; text: string }
+  | { kind: "outcome"; sessionID: string; actor?: string; status: "succeeded" | "failed" | "interrupted" }
+  | { kind: "question"; sessionID: string; actor?: string; reason?: string; rung?: string }
+  | { kind: "files"; sessionID: string; actor?: string; files: string[] }
+  | { kind: "lifecycle"; sessionID: string; actor?: string; event: string }
 
 export type PostedSessionInput = {
   sessionID: string
+  /**
+   * The actor that ran this session (S-UNI1): the name of the external
+   * agent definition for an external run, absent for a native run — a
+   * native session's silence here is the honest attribution, not a gap.
+   * Carried onto every posted item so a mixed conversation reads as one
+   * stream with named authors, not an anonymous merge.
+   */
+  actor?: string
   messages: StoredMessage[]
 }
 
@@ -71,12 +79,12 @@ export function postedStream(sessions: readonly PostedSessionInput[]): PostedIte
     for (const message of session.messages) {
       if (message.type === "user") {
         const text = str(message.data?.text)
-        if (text) posted.push({ kind: "user", sessionID: session.sessionID, text })
+        if (text) posted.push({ kind: "user", sessionID: session.sessionID, actor: session.actor, text })
         continue
       }
       for (const item of itemsFromStoredMessages([message])) {
         const entry = postedItemFromThreadItem(session.sessionID, item)
-        if (entry) posted.push(entry)
+        if (entry) posted.push({ ...entry, actor: session.actor })
       }
     }
   }

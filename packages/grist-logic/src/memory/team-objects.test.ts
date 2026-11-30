@@ -1097,6 +1097,126 @@ describe("local authoring parse + render", () => {
   })
 })
 
+describe("external actors (UNI spec §§4.2, 5, S-UNI1)", () => {
+  const ADAPTER = {
+    tier: "local_cli",
+    driver: "claude_code",
+    cost_class: "subscription_sunk",
+    capabilities: ["code.edit", "code.review"],
+  }
+
+  test("validateTeamObject admits a valid adapter only on agent definitions", () => {
+    expect(validateTeamObject(agentDef({ metadata: { adapter: ADAPTER } }))).toBeUndefined()
+    // Without an adapter, definitions validate exactly as before.
+    expect(validateTeamObject(agentDef())).toBeUndefined()
+    // A malformed block on a definition is refused.
+    expect(validateTeamObject(agentDef({ metadata: { adapter: { ...ADAPTER, tier: "hosted" } } }))).toBe(
+      "invalid_adapter",
+    )
+    expect(validateTeamObject(agentDef({ metadata: { adapter: { ...ADAPTER, capabilities: [] } } }))).toBe(
+      "invalid_adapter",
+    )
+    expect(validateTeamObject(agentDef({ metadata: { adapter: "claude_code" } }))).toBe("invalid_adapter")
+    // The block belongs to agent definitions alone: any other kind
+    // carrying one is refused even when the block itself is valid.
+    expect(validateTeamObject(skill({ metadata: { adapter: ADAPTER } }))).toBe("invalid_adapter")
+    expect(
+      validateTeamObject({
+        id: "lis_1",
+        kind: "listener",
+        container: "repo-x",
+        name: "ci-failure",
+        body: JSON.stringify({
+          version: 1,
+          trigger: { source: "github", event: "ci_failure" },
+          filter: { repo: "acme/widgets" },
+          envelope: { max_runs_per_day: 5, max_spend_per_day_usd: 10, max_spend_per_run_usd: 2 },
+        }),
+        metadata: { adapter: ADAPTER },
+        supersedes: null,
+      }),
+    ).toBe("invalid_adapter")
+  })
+
+  test("buildAgentDefinitionObject assembles metadata.adapter from flat frontmatter", () => {
+    const object = buildAgentDefinitionObject({
+      content: [
+        "---",
+        "description: Claude Code reviewer",
+        "adapter_tier: local_cli",
+        "adapter_driver: claude_code",
+        "adapter_command: claude",
+        "adapter_cost_class: subscription_sunk",
+        'adapter_capabilities: ["code.edit", "code.review"]',
+        "---",
+        "You review diffs.",
+      ].join("\n"),
+      fallbackName: "claude-reviewer",
+      container: "repo-x",
+      id: "def_a1",
+    })
+    expect(object.metadata.adapter).toEqual({ ...ADAPTER, command: "claude" })
+    expect(validateTeamObject(object)).toBeUndefined()
+
+    // No adapter frontmatter → no adapter block, as before.
+    const plain = buildAgentDefinitionObject({
+      content: "---\ndescription: Native reviewer\n---\nYou review diffs.",
+      fallbackName: "reviewer",
+      container: "repo-x",
+      id: "def_a2",
+    })
+    expect(plain.metadata.adapter).toBeUndefined()
+    expect(validateTeamObject(plain)).toBeUndefined()
+
+    // A partial block is shaped by the builder and judged by
+    // validation, the same split as the other builders.
+    const partial = buildAgentDefinitionObject({
+      content: "---\nadapter_driver: claude_code\n---\nYou review diffs.",
+      fallbackName: "partial",
+      container: "repo-x",
+      id: "def_a3",
+    })
+    expect(partial.metadata.adapter).toMatchObject({ driver: "claude_code" })
+    expect(validateTeamObject(partial)).toBe("invalid_adapter")
+  })
+
+  test("renderAgentDefinitionFile carries the adapter as flat frontmatter, and build reads it back", () => {
+    const rendered = renderAgentDefinitionFile({
+      name: "claude-reviewer",
+      body: "You review diffs.",
+      metadata: { adapter: { ...ADAPTER, command: "claude" } },
+    })
+    expect(rendered).toContain("adapter_tier: local_cli")
+    expect(rendered).toContain("adapter_driver: claude_code")
+    expect(rendered).toContain("adapter_cost_class: subscription_sunk")
+    expect(rendered).toContain("adapter_capabilities: [code.edit, code.review]")
+    expect(rendered).toContain('adapter_command: "claude"')
+
+    const rebuilt = buildAgentDefinitionObject({
+      content: rendered,
+      fallbackName: "claude-reviewer",
+      container: "repo-x",
+      id: "def_a4",
+    })
+    expect(rebuilt.metadata.adapter).toEqual({ ...ADAPTER, command: "claude" })
+    expect(rebuilt.body).toBe("You review diffs.")
+    expect(validateTeamObject(rebuilt)).toBeUndefined()
+
+    // No adapter in metadata → no adapter frontmatter synthesized.
+    const plain = renderAgentDefinitionFile({ name: "reviewer", body: "Prompt.", metadata: {} })
+    expect(plain).not.toContain("adapter_")
+    // An invalid adapter is not rendered either: only a block that
+    // parses materializes, so a pulled registration never writes a
+    // frontmatter shape validation would refuse on the way back.
+    const invalid = renderAgentDefinitionFile({
+      name: "reviewer",
+      body: "Prompt.",
+      metadata: { adapter: { ...ADAPTER, tier: "hosted" } },
+    })
+    expect(invalid).not.toContain("adapter_")
+  })
+})
+
 describe("artifacts (filesystem spec v1 §5, S-FS3)", () => {
   function artifact(overrides?: Partial<TeamObjectWire>): TeamObjectWire {
     return {

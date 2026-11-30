@@ -96,6 +96,22 @@ describe("postedItemFromThreadItem", () => {
   })
 })
 
+describe("postedStream actor attribution (S-UNI1)", () => {
+  test("an external session's items carry its actor; a native session's carry none", () => {
+    const stream = postedStream([
+      { sessionID: "ses_1", messages: sessionOne },
+      { sessionID: "ses_2", actor: "claude-coder", messages: sessionTwo },
+    ])
+    const native = stream.filter((item) => item.sessionID === "ses_1")
+    const external = stream.filter((item) => item.sessionID === "ses_2")
+    expect(native.length).toBeGreaterThan(0)
+    expect(native.every((item) => item.actor === undefined)).toBe(true)
+    expect(external.length).toBeGreaterThan(0)
+    expect(external.every((item) => item.actor === "claude-coder")).toBe(true)
+    expect(external.map((item) => item.kind)).toEqual(["user", "message", "files", "outcome"])
+  })
+})
+
 describe("memoryForConversation", () => {
   test("keeps exactly the entries captured in the conversation's sessions, in store order", () => {
     const records = [

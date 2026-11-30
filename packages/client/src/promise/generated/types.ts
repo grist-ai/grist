@@ -405,6 +405,7 @@ export type PluginInfo = { id?: string; source: PluginSource; features: PluginFe
 
 export type GristPostedItem = {
   sessionID: SessionID
+  actor?: string
   kind: "user" | "message" | "outcome" | "question" | "files" | "lifecycle"
   text?: string
   status?: "succeeded" | "failed" | "interrupted"

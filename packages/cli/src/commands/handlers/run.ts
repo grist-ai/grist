@@ -13,6 +13,31 @@ export default Runtime.handler(Commands.commands.run, (input) =>
       standalone: input.standalone,
     })
     const auto = input.auto || input.yolo || input.dangerouslySkipPermissions
+    // S-UNI1: --actor runs the task with a registered external actor
+    // (an agent definition with an adapter block) instead of the native
+    // loop. External runs always start a fresh session — there is no
+    // foreign session to continue or fork — so the combination is
+    // refused rather than silently reinterpreted.
+    const actor = Option.getOrUndefined(input.actor)
+    if (actor !== undefined) {
+      if (Option.isSome(input.session) || input.continue || input.fork || Option.isSome(input.attempts)) {
+        process.stderr.write("--actor starts a fresh external session; it cannot be combined with --session, --continue, --fork, or --attempts." + EOL)
+        process.exitCode = 1
+        return
+      }
+      const { runExternalActor } = yield* Effect.promise(() => import("../../run/actor"))
+      yield* Effect.promise(() =>
+        runExternalActor({
+          server,
+          actor,
+          message,
+          conversation: Option.getOrUndefined(input.conversation),
+          title: Option.getOrUndefined(input.title),
+          format: input.format,
+        }),
+      )
+      return
+    }
     // S-ENV3: --attempts runs the task as parallel attempts in fresh
     // environments instead of a single run (see run/attempts.ts).
     const attempts = input.attempts

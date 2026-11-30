@@ -1,5 +1,6 @@
 import { Location } from "@opencode/core/location"
-import { Session } from "@opencode/schema/session"
+import { Session } from "@opencode/core/session"
+import { SessionID } from "@opencode/schema/session-id"
 import { CheckpointID } from "@opencode/schema/environment-id"
 import { Project } from "@opencode/core/project"
 import { ConversationRegistry } from "@opencode/core/conversation/registry"
@@ -26,6 +27,7 @@ import { Api } from "../api"
  */
 export const GristHandler = HttpApiBuilder.group(Api, "server.grist", (handlers) =>
   Effect.gen(function* () {
+    const sessionService = yield* Session.Service
     const environments = yield* EnvironmentRegistry.Service
     const checkpoints = yield* EnvironmentCheckpoint.Service
     const conversations = yield* ConversationRegistry.Service
@@ -61,13 +63,25 @@ export const GristHandler = HttpApiBuilder.group(Api, "server.grist", (handlers)
           // it is never stored. The memory join is the same read-side join:
           // entries whose session is one of the conversation's sessions.
           const sessions = yield* Effect.forEach(conversation.sessionIDs, (sessionID) =>
-            conversations.messages({ sessionID }).pipe(Effect.map((messages) => ({ sessionID, messages }))),
+            Effect.gen(function* () {
+              const messages = yield* conversations.messages({ sessionID })
+              // Actor attribution (S-UNI1): a session recorded by an
+              // external run carries its actor's name in metadata; a
+              // native session carries none, and none is shown.
+              const info = yield* Effect.option(sessionService.get(sessionID))
+              const actorValue = info._tag === "Some" ? info.value.metadata?.actor : undefined
+              return {
+                sessionID,
+                actor: typeof actorValue === "string" && actorValue ? actorValue : undefined,
+                messages,
+              }
+            }),
           )
           const store = createFileStore({ cwd: location.project.directory })
           const records = yield* Effect.promise(() => store.list!())
           return {
             conversation,
-            stream: postedStream(sessions).map((item) => ({ ...item, sessionID: Session.ID.make(item.sessionID) })),
+            stream: postedStream(sessions).map((item) => ({ ...item, sessionID: SessionID.make(item.sessionID) })),
             memory: memoryForConversation(records, conversation.sessionIDs),
           }
         }),

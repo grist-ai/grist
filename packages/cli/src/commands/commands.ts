@@ -600,6 +600,29 @@ const Root = Spec.make(typeof OPENCODE_CLI_NAME === "string" ? OPENCODE_CLI_NAME
         }),
       ],
     }),
+    Spec.make("actors", {
+      description: "External actors: agents you already use, registered as agent definitions (S-UNI1)",
+      commands: [
+        Spec.make("detect", {
+          description: "Detect known agent CLIs installed on this machine (presence and version only; login state is never read)",
+          params: {
+            format: Flag.Literals("format", ["default", "json"]).pipe(
+              Flag.withDescription("Output format"),
+              Flag.withDefault("default"),
+            ),
+          },
+        }),
+        Spec.make("list", {
+          description: "List registered external actors from the local team-objects mirror",
+          params: {
+            format: Flag.Literals("format", ["default", "json"]).pipe(
+              Flag.withDescription("Output format"),
+              Flag.withDefault("default"),
+            ),
+          },
+        }),
+      ],
+    }),
     Spec.make("mcp", {
       description: "Manage MCP (Model Context Protocol) servers",
       commands: [
@@ -791,6 +814,12 @@ const Root = Spec.make(typeof OPENCODE_CLI_NAME === "string" ? OPENCODE_CLI_NAME
           Flag.optional,
         ),
         agent: Flag.String("agent").pipe(Flag.withDescription("Agent to use"), Flag.optional),
+        actor: Flag.String("actor").pipe(
+          Flag.withDescription(
+            "Run with a registered external actor instead of the native loop, by agent definition name (see: grist actors list); new sessions only",
+          ),
+          Flag.optional,
+        ),
         format: Flag.Literals("format", ["default", "json"]).pipe(
           Flag.withDescription("Output format"),
           Flag.withDefault("default"),

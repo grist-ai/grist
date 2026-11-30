@@ -1370,3 +1370,99 @@ describe("version branching (S-FS4e)", () => {
     expect(results(ownFork)).toEqual([{ id: "obj_b1", result: "stored" }])
   })
 })
+
+describe("agent adapter admission (universal interface spec v1 §4.2, S-UNI1)", () => {
+  const ADAPTER = {
+    tier: "local_cli",
+    driver: "claude_code",
+    command: "claude",
+    cost_class: "subscription_sunk",
+    capabilities: ["code.edit", "code.review"],
+  }
+
+  function adapterSetup() {
+    const store = openGatewayStore()
+    const gw = createGateway({ store })
+    const a = makeAccount(store, "uid_a")
+    makeTeam(store, a, [])
+    return { store, gw, a }
+  }
+
+  test("an agent definition with a valid adapter is stored, adapter intact", async () => {
+    const { gw, a } = adapterSetup()
+    const push = await call(gw, "/v1/team-objects/push", a.code, {
+      objects: [agentDef({ metadata: { tools: ["read"], adapter: ADAPTER } })],
+    })
+    expect(results(push)).toEqual([{ id: "def_1", result: "stored" }])
+
+    const first = await call(gw, "/v1/team-objects/pull", a.code, { since_seq: 0 })
+    expect(pulled(first)[0]?.metadata).toEqual({ tools: ["read"], adapter: ADAPTER })
+  })
+
+  test("an agent definition with an invalid adapter is rejected: invalid_adapter", async () => {
+    const { gw, a } = adapterSetup()
+    const badTier = await call(gw, "/v1/team-objects/push", a.code, {
+      objects: [agentDef({ metadata: { adapter: { ...ADAPTER, tier: "hosted" } } })],
+    })
+    expect(results(badTier)).toEqual([
+      { id: "def_1", result: "rejected", reason: "invalid_adapter" },
+    ])
+    const noCapabilities = await call(gw, "/v1/team-objects/push", a.code, {
+      objects: [agentDef({ metadata: { adapter: { ...ADAPTER, capabilities: [] } } })],
+    })
+    expect(results(noCapabilities)).toEqual([
+      { id: "def_1", result: "rejected", reason: "invalid_adapter" },
+    ])
+    const notAnObject = await call(gw, "/v1/team-objects/push", a.code, {
+      objects: [agentDef({ metadata: { adapter: "claude_code" } })],
+    })
+    expect(results(notAnObject)).toEqual([
+      { id: "def_1", result: "rejected", reason: "invalid_adapter" },
+    ])
+  })
+
+  test("an adapter on a non-agent-definition object is rejected: invalid_adapter", async () => {
+    const { gw, a } = adapterSetup()
+    const onSkill = await call(gw, "/v1/team-objects/push", a.code, {
+      objects: [
+        skill({
+          metadata: { description: "Pre-deploy verification checklist", adapter: ADAPTER },
+        }),
+      ],
+    })
+    expect(results(onSkill)).toEqual([
+      { id: "obj_1", result: "rejected", reason: "invalid_adapter" },
+    ])
+    const onListener = await call(gw, "/v1/team-objects/push", a.code, {
+      objects: [
+        {
+          id: "lis_1",
+          kind: "listener",
+          container: "repo-x",
+          name: "ci-failure",
+          body: JSON.stringify({
+            version: 1,
+            trigger: { source: "github", event: "ci_failure" },
+            filter: { repo: "acme/widgets", workflow: "CI" },
+            envelope: {
+              max_runs_per_day: 5,
+              max_spend_per_day_usd: 10,
+              max_spend_per_run_usd: 2,
+            },
+            enabled: false,
+          }),
+          metadata: { adapter: ADAPTER },
+        },
+      ],
+    })
+    expect(results(onListener)).toEqual([
+      { id: "lis_1", result: "rejected", reason: "invalid_adapter" },
+    ])
+  })
+
+  test("an agent definition without an adapter is stored as before", async () => {
+    const { gw, a } = adapterSetup()
+    const push = await call(gw, "/v1/team-objects/push", a.code, { objects: [agentDef()] })
+    expect(results(push)).toEqual([{ id: "def_1", result: "stored" }])
+  })
+})
