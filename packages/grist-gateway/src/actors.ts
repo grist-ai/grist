@@ -32,6 +32,7 @@ export type AdapterDriver =
   | "cursor"
   | "grok_build"
   | "antigravity"
+  | "acp"
   | "custom"
 
 export type AdapterCostClass = "subscription_sunk" | "metered_api" | "local_free"
@@ -56,6 +57,7 @@ const ADAPTER_DRIVERS: AdapterDriver[] = [
   "cursor",
   "grok_build",
   "antigravity",
+  "acp",
   "custom",
 ]
 
