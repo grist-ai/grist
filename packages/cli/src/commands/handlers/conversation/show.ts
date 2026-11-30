@@ -51,7 +51,10 @@ function formatItem(item: GristConversationView["stream"][number]): string {
     case "message":
       return `assistant${actor}: ${item.text ?? ""}`
     case "outcome":
-      return `outcome${actor}: ${item.status ?? ""}`
+      // Outcome grade (S-UNI2): an external run's outcome names its
+      // §4.4 trust grade; native outcomes carry none and render
+      // exactly as before.
+      return `outcome${actor}: ${item.status ?? ""}${item.grade ? ` · ${item.grade}` : ""}`
     case "question":
       return `question${actor}: ${item.reason ?? "approval requested"}`
     case "files":

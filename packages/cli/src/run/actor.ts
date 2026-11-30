@@ -7,15 +7,33 @@ import fs from "node:fs"
 import path from "node:path"
 import {
   agentAdapterFromFrontmatter,
+  assembleHandoffPacket,
+  attestedContextFor,
+  captureActorOutcome,
+  codeMapSnapshotStale,
+  containerForDirectory,
+  createMemoryStore,
+  detectVerifyCommand,
+  failedApproachesFromHits,
+  failedApproachesFromRecords,
   loadTeamSyncState,
+  mergeRecallHits,
   parseAgentAdapter,
   parseObjectFrontmatter,
+  queueTeamMemoryPush,
+  recallTeamMemory,
+  renderInvocation,
   runClaudeActor,
   runCodexActor,
+  snapshotGitState,
+  storeHandoffPacket,
   teamGlobalObjectsRoot,
   teamObjectsRoot,
   type ActorRun,
   type AgentAdapter,
+  type FailedApproach,
+  type MemoryHit,
+  type OutcomeGrade,
 } from "@grist-ai/logic"
 import { SessionTransfer } from "@opencode/schema/session-transfer"
 import type { ServerConnection } from "../services/server-connection"
@@ -59,6 +77,24 @@ import { errorMessage } from "../util/error"
  * Cancel is the adapter's: interrupting this process SIGTERMs the
  * child (the logic runner owns that), and the interrupted outcome is
  * still recorded, like a native interrupted run.
+ *
+ * S-UNI2 — handoff and grading: before the spawn, the spine assembles
+ * the §4.3 handoff packet for this run (conversation goal and posted
+ * history, the failed approaches list, verified recall under the
+ * standing budget, attested context labelled as such, the code map
+ * reference, artifact pointers), stores it per run under
+ * `.grist/handoff/<sessionID>.json`, and renders it through the
+ * driver's best honest channel (§5.3): the instruction channel for
+ * claude_code and codex, a prompt prefix for any future driver
+ * without one. The rendering used rides in session metadata next to
+ * the packet pointer. After the run, the outcome is graded (§4.4) by
+ * logic's capture: Grist re-runs the repo's discovered check over the
+ * run's git changes for a verified grade, records failures into the
+ * same `check_failed` memory native distillation writes, and files
+ * unverifiable success reports in the attested store, never the
+ * memory store. The grade rides in session metadata
+ * (`outcome_grade`) and the conversation view reads it back onto the
+ * outcome item, the same additive path the actor name took.
  */
 
 export type ActorRunInput = {
@@ -86,7 +122,15 @@ type ResolvedActor = {
  */
 export function actorRunner(
   adapter: AgentAdapter,
-): ((input: { adapter: AgentAdapter; prompt: string; directory: string; signal?: AbortSignal }) => Promise<ActorRun>) | undefined {
+): (
+    (input: {
+      adapter: AgentAdapter
+      prompt: string
+      directory: string
+      signal?: AbortSignal
+      instructions?: string
+    }) => Promise<ActorRun>
+  ) | undefined {
   if (adapter.driver === "claude_code") return runClaudeActor
   if (adapter.driver === "codex") return runCodexActor
   return undefined
@@ -118,8 +162,41 @@ export async function runExternalActor(input: ActorRunInput): Promise<void> {
       fetch(request, { ...init, timeout: false } as BunFetchRequestInit)) as typeof fetch,
   })
   const location = await client.location.get({ location: { directory } })
-  const conversationID = await resolveConversation(client, input, message, directory)
-  if (!conversationID) return
+  const conversation = await resolveConversation(client, input, message, directory)
+  if (!conversation) return
+  const conversationID = conversation.id
+
+  // S-UNI2: the session id is created before the run, not after: the
+  // stored handoff packet is named by it, and graded capture writes
+  // its memory records against it.
+  const sessionID = Session.ID.create()
+  const container = containerForDirectory(directory)
+  const store = createMemoryStore({ cwd: directory })
+  const before = snapshotGitState(directory)
+  const packet = await assembleRunHandoff({
+    client,
+    directory,
+    conversationID,
+    goal: conversation.title,
+    message,
+    store,
+    container,
+    headSha: before.head,
+  })
+  const invocation = renderInvocation({
+    driver: resolved.adapter.driver,
+    packet,
+    basePrompt: resolved.prompt ? `${resolved.prompt}\n\n${message}` : message,
+  })
+  const packetPath = storeHandoffPacket(directory, {
+    version: 1,
+    sessionID,
+    actor: resolved.name,
+    driver: resolved.adapter.driver,
+    rendering: invocation.rendering,
+    storedAt: Date.now(),
+    packet,
+  })
 
   const controller = new AbortController()
   const onInterrupt = () => controller.abort()
@@ -127,9 +204,10 @@ export async function runExternalActor(input: ActorRunInput): Promise<void> {
   const started = Date.now()
   const outcome = await runner({
     adapter: resolved.adapter,
-    prompt: resolved.prompt ? `${resolved.prompt}\n\n${message}` : message,
+    prompt: invocation.prompt,
     directory,
     signal: controller.signal,
+    ...(invocation.instructions ? { instructions: invocation.instructions } : {}),
   }).finally(() => process.off("SIGINT", onInterrupt))
   const ended = Date.now()
 
@@ -137,7 +215,32 @@ export async function runExternalActor(input: ActorRunInput): Promise<void> {
     return fail(input, `Actor not available: ${outcome.error ?? "the driver CLI could not be started"}`)
   }
 
-  const sessionID = await recordSession(input, {
+  // Grade and capture (§4.4). Best-effort by design: a grading failure
+  // must never sink a run that already happened, so a capture error
+  // falls back to the honest floor grade (attested for a success,
+  // failed for anything else).
+  const after = snapshotGitState(directory)
+  const capture = await captureActorOutcome({
+    ...(store ? { store } : {}),
+    directory,
+    container,
+    actor: resolved.name,
+    request: message,
+    run: outcome,
+    sessionID,
+    before,
+    after,
+    verifyCommand: detectVerifyCommand(directory),
+  }).catch(() => undefined)
+  const grade: OutcomeGrade = capture?.grade ?? (outcome.status === "succeeded" ? "attested" : "failed")
+  if (capture?.record) {
+    // Mirror native capture's team queueing: the record joins the
+    // repo's pending team pushes; the flush rides later syncs.
+    await queueTeamMemoryPush(directory, capture.record).catch(() => undefined)
+  }
+
+  const recorded = await recordSession(input, {
+    sessionID,
     projectID: location.project.id,
     directory: location.directory,
     conversationID,
@@ -146,8 +249,10 @@ export async function runExternalActor(input: ActorRunInput): Promise<void> {
     outcome,
     started,
     ended,
+    grade,
+    handoff: { rendering: invocation.rendering, packet: packetPath },
   })
-  if (!sessionID) return
+  if (!recorded) return
 
   if (input.format === "json") {
     process.stdout.write(
@@ -159,6 +264,8 @@ export async function runExternalActor(input: ActorRunInput): Promise<void> {
         actor: resolved.name,
         driver: resolved.adapter.driver,
         status: outcome.status,
+        grade,
+        handoff: { rendering: invocation.rendering, packet: packetPath },
         text: outcome.text,
         ...(outcome.externalSessionID ? { externalSessionID: outcome.externalSessionID } : {}),
         ...(outcome.costUSD !== undefined ? { costUSD: outcome.costUSD } : {}),
@@ -166,7 +273,9 @@ export async function runExternalActor(input: ActorRunInput): Promise<void> {
     )
   } else {
     if (outcome.text) UI.println(outcome.text)
-    UI.println(UI.Style.TEXT_DIM + `actor ${resolved.name} (${resolved.adapter.driver}) · session ${sessionID}`)
+    UI.println(
+      UI.Style.TEXT_DIM + `actor ${resolved.name} (${resolved.adapter.driver}) · session ${sessionID} · grade ${grade}`,
+    )
   }
   if (outcome.status === "failed") process.exitCode = 1
   if (outcome.status === "interrupted") process.exitCode = 130
@@ -207,14 +316,15 @@ export async function resolveActor(directory: string, name: string): Promise<Res
  * run's target rules: an explicit `--conversation` joins (validated
  * against the project's list, failing before anything spawns); absent,
  * a new conversation is created titled from the title flag or the
- * message's first line.
+ * message's first line. The title comes back with the id: it is the
+ * packet's goal line.
  */
 async function resolveConversation(
   client: ReturnType<typeof OpenCode.make>,
   input: ActorRunInput,
   message: string,
   directory: string,
-): Promise<string | undefined> {
+): Promise<{ id: string; title: string } | undefined> {
   const location = { location: { directory } }
   if (input.conversation !== undefined) {
     const list = await client.grist.conversation.list(location)
@@ -223,13 +333,91 @@ async function resolveConversation(
       fail(input, `Conversation not found: ${input.conversation} (see: grist conversation list)`)
       return undefined
     }
-    return found.id
+    return { id: found.id, title: found.title }
   }
   const created = await client.grist.conversation.create({
     ...location,
     title: input.title ?? conversationTitle(message),
   })
-  return created.id
+  return { id: created.id, title: created.title }
+}
+
+/**
+ * Gather one run's handoff packet sources and assemble the packet
+ * (S-UNI2, §4.3). Every source is best-effort: a conversation view
+ * that cannot be read, a memory store that is off, a repo that never
+ * opted into team sync — each narrows the packet, none blocks the
+ * run. Priority for the failed approaches list is the conversation's
+ * own failures first (this work's traps), then the repo's recorded
+ * failures, then anything recall surfaced, deduped by evidence.
+ */
+async function assembleRunHandoff(args: {
+  client: ReturnType<typeof OpenCode.make>
+  directory: string
+  conversationID: string
+  goal: string
+  message: string
+  store: ReturnType<typeof createMemoryStore>
+  container: string
+  headSha?: string
+}) {
+  const view = await args.client.grist.conversation
+    .show({ location: { directory: args.directory }, id: args.conversationID })
+    .catch(() => undefined)
+  const state = await loadTeamSyncState(args.directory).catch(() => undefined)
+  const teamUsable = !!state?.enabled && !state.revoked
+
+  let hits: MemoryHit[] = []
+  if (args.store) {
+    const local = await args.store.recall({ query: args.message, container: args.container, limit: 12 }).catch(() => [])
+    hits = local
+    if (teamUsable && state) {
+      const team = recallTeamMemory(state, { query: args.message, container: args.container, limit: 12 })
+      if (team.length > 0) hits = mergeRecallHits({ local, team })
+    }
+  }
+
+  const failed: FailedApproach[] = []
+  const seenEvidence = new Set<string>()
+  const addFailed = (entries: FailedApproach[]) => {
+    for (const entry of entries) {
+      if (seenEvidence.has(entry.evidence)) continue
+      seenEvidence.add(entry.evidence)
+      failed.push(entry)
+    }
+  }
+  if (view) addFailed(failedApproachesFromRecords(view.memory))
+  if (args.store?.list) {
+    const records = await args.store.list().catch(() => [])
+    addFailed(failedApproachesFromRecords(records.filter((record) => record.container === args.container)))
+  }
+  addFailed(failedApproachesFromHits(hits))
+
+  const codeMapWire = state?.objects.pending.filter((wire) => wire.kind === "code_map").at(-1)
+  const commitSha = typeof codeMapWire?.metadata.commit_sha === "string" ? codeMapWire.metadata.commit_sha : undefined
+
+  return assembleHandoffPacket({
+    goal: args.goal,
+    request: args.message,
+    posted: view?.stream ?? [],
+    failedApproaches: failed,
+    verifiedHits: hits.filter((hit) => hit.outcome !== "check_failed"),
+    attested: attestedContextFor(args.directory, args.container),
+    ...(codeMapWire && commitSha
+      ? {
+          codeMap: {
+            name: codeMapWire.name,
+            commitSha,
+            stale: codeMapSnapshotStale({ commit_sha: commitSha }, args.headSha),
+          },
+        }
+      : {}),
+    artifacts: state
+      ? Object.values(state.objects.manifest)
+          .filter((entry) => entry.kind === "artifact")
+          .map((entry) => entry.path)
+      : [],
+  })
 }
 
 function conversationTitle(message: string): string {
@@ -247,6 +435,7 @@ function conversationTitle(message: string): string {
 async function recordSession(
   input: ActorRunInput,
   args: {
+    sessionID: string
     projectID: string
     directory: string
     conversationID: string
@@ -255,11 +444,13 @@ async function recordSession(
     outcome: ActorRun
     started: number
     ended: number
+    grade: OutcomeGrade
+    handoff: { rendering: string; packet: string }
   },
 ): Promise<string | undefined> {
   const { resolved, outcome } = args
   const status = outcome.status === "succeeded" ? "succeeded" : outcome.status === "interrupted" ? "interrupted" : "failed"
-  const sessionID = Session.ID.create()
+  const sessionID = args.sessionID
   const transfer = {
     info: {
       id: sessionID,
@@ -270,6 +461,9 @@ async function recordSession(
         actor_driver: resolved.adapter.driver,
         actor_tier: resolved.adapter.tier,
         actor_cost_class: resolved.adapter.cost_class,
+        handoff_rendering: args.handoff.rendering,
+        handoff_packet: args.handoff.packet,
+        outcome_grade: args.grade,
         ...(outcome.externalSessionID ? { actor_session: outcome.externalSessionID } : {}),
       },
       cost: outcome.costUSD ?? 0,
