@@ -240,6 +240,50 @@ const CODEX_ERROR_STREAM = [
   JSON.stringify({ type: "turn.failed", error: { message: "stream disconnected" } }),
 ].join("\n")
 
+describe("handoff instructions (UNI spec §5.3)", () => {
+  test("runClaudeActor delivers instructions through --append-system-prompt", async () => {
+    const dir = stubDir({
+      "claude-args": [
+        "#!/bin/sh",
+        'printf "%s\\n" "$@" > args.txt',
+        `printf '%s' '{"type":"result","result":"ok","is_error":false,"session_id":"s-args"}'`,
+      ].join("\n"),
+    })
+    const run = await runClaudeActor({
+      adapter: { tier: "local_cli", driver: "claude_code", cost_class: "subscription_sunk", capabilities: ["code.edit"], command: path.join(dir, "claude-args") },
+      prompt: "the ask",
+      directory: dir,
+      instructions: "HANDOFF MARKER: do not retry the guess",
+    })
+    expect(run.status).toBe("succeeded")
+    const args = fs.readFileSync(path.join(dir, "args.txt"), "utf8")
+    expect(args).toContain("--append-system-prompt")
+    expect(args).toContain("HANDOFF MARKER: do not retry the guess")
+    expect(args).toContain("the ask")
+  })
+
+  test("runCodexActor delivers instructions through developer_instructions config", async () => {
+    const dir = stubDir({
+      "codex-args": [
+        "#!/bin/sh",
+        'printf "%s\\n" "$@" > args.txt',
+        `printf '%s\\n' '{"type":"thread.started","thread_id":"t-args"}' '{"type":"item.completed","item":{"type":"agent_message","text":"ok"}}' '{"type":"turn.completed","usage":{"input_tokens":1,"output_tokens":1}}'`,
+      ].join("\n"),
+    })
+    const run = await runCodexActor({
+      adapter: { tier: "local_cli", driver: "codex", cost_class: "subscription_sunk", capabilities: ["code.edit"], command: path.join(dir, "codex-args") },
+      prompt: "the ask",
+      directory: dir,
+      instructions: "HANDOFF MARKER: do not retry the guess",
+    })
+    expect(run.status).toBe("succeeded")
+    const args = fs.readFileSync(path.join(dir, "args.txt"), "utf8")
+    expect(args).toContain("developer_instructions=")
+    expect(args).toContain("HANDOFF MARKER: do not retry the guess")
+    expect(args).toContain("the ask")
+  })
+})
+
 describe("parseCodexEvents", () => {
   test("folds a recorded success stream: thread id, last agent message, usage", () => {
     expect(parseCodexEvents(CODEX_SUCCESS_STREAM)).toEqual({
