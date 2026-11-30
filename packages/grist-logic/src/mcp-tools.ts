@@ -80,7 +80,8 @@ export type McpToolCallResult = {
 }
 
 export interface McpToolProvider {
-  listTools(caller: McpCaller): McpToolDefinition[]
+  /** May be asynchronous: the upstream broker (S-MCPG3) reads live catalogs to build its half of the list. */
+  listTools(caller: McpCaller): McpToolDefinition[] | Promise<McpToolDefinition[]>
   callTool(caller: McpCaller, name: string, args: Record<string, unknown>): Promise<McpToolCallResult>
 }
 
@@ -98,7 +99,17 @@ export type McpToolsDeps = {
   readFile?: (path: string) => Promise<string>
 }
 
-const OBJECT_KINDS = ["skill", "agent_definition", "artifact", "listener", "workflow", "code_map", "bot", "actor_policy"]
+const OBJECT_KINDS = [
+  "skill",
+  "agent_definition",
+  "artifact",
+  "listener",
+  "workflow",
+  "code_map",
+  "bot",
+  "actor_policy",
+  "mcp_server",
+]
 
 /** The D6 boundary a park names, as an effects class (spec §5 names the classes send/deploy/spend/write_external). */
 const BOUNDARY_EFFECTS: Record<InboxBoundary, McpToolEffectsClass> = {
