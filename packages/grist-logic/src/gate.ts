@@ -277,6 +277,17 @@ function reasonLine(input: {
 }
 
 /**
+ * The one-line display of a decision for attended use: the reason
+ * already names the winner when it is a full sentence, so the
+ * `actor <name>:` prefix is added only when the reason does not
+ * name the chosen actor itself (a pin's short reason, for example).
+ */
+export function gateDisplayLine(chosen: string, reason: string): string {
+  const named = chosen === NATIVE_ACTOR ? reason.startsWith("the native actor") : reason.startsWith(`actor ${chosen}`)
+  return named ? reason : `actor ${chosen}: ${reason}`
+}
+
+/**
  * Score every candidate for one task and pick the actor (spec §7).
  * Pure and deterministic: the same candidates, records, and request
  * always produce the same decision and the same reasons. The native

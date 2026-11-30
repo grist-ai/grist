@@ -16,6 +16,7 @@ import {
   detectVerifyCommand,
   failedApproachesFromHits,
   failedApproachesFromRecords,
+  gateDisplayLine,
   loadTeamSyncState,
   mergeRecallHits,
   parseAgentAdapter,
@@ -217,7 +218,7 @@ export async function runExternalActor(input: ActorRunInput): Promise<void> {
   // starts in attended use. An explicit --actor pick was the user's
   // own keystroke; it needs no announcement and gets none.
   if (input.gate && input.gate.source !== "explicit" && input.format === "default") {
-    UI.println(UI.Style.TEXT_DIM + `actor ${resolved.name}: ${input.gate.reason}`)
+    UI.println(UI.Style.TEXT_DIM + gateDisplayLine(resolved.name, input.gate.reason))
   }
 
   const controller = new AbortController()

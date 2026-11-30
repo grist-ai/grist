@@ -1,6 +1,6 @@
 import { Effect, Option } from "effect"
 import { EOL } from "node:os"
-import { containerForDirectory, getConversationPin, NATIVE_ACTOR, recordGateDecision } from "@grist-ai/logic"
+import { containerForDirectory, gateDisplayLine, getConversationPin, NATIVE_ACTOR, recordGateDecision } from "@grist-ai/logic"
 import { Commands } from "../commands"
 import { Runtime } from "../../framework/runtime"
 import { ServerConnection } from "../../services/server-connection"
@@ -29,7 +29,7 @@ function emitGateDisplay(format: "default" | "json", decision: { chosen: string;
     )
     return
   }
-  UI.println(UI.Style.TEXT_DIM + `actor ${decision.chosen}: ${decision.reason}`)
+  UI.println(UI.Style.TEXT_DIM + gateDisplayLine(decision.chosen, decision.reason))
 }
 
 export default Runtime.handler(Commands.commands.run, (input) =>

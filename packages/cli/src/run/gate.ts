@@ -173,8 +173,3 @@ export async function evaluateGate(input: {
     registrations,
   }
 }
-
-/** The one-line display of a decision, shared by the run paths that show it before the run starts. */
-export function gateDisplayLine(decision: { chosen: string; reason: string }): string {
-  return `actor ${decision.chosen}: ${decision.reason}`
-}

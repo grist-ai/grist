@@ -5,6 +5,7 @@ import path from "node:path"
 import {
   clearConversationPin,
   decideActor,
+  gateDisplayLine,
   getConversationPin,
   listGateDecisions,
   NATIVE_ACTOR,
@@ -188,6 +189,18 @@ describe("decideActor", () => {
 })
 
 type OutcomeRecord = Pick<MemoryRecord, "outcome" | "metadata" | "content" | "createdAt">
+
+describe("gateDisplayLine", () => {
+  test("a reason that names the winner is shown as-is; a short reason gets the actor prefix", () => {
+    expect(gateDisplayLine("codex-actor", "actor codex-actor is the cheapest capable actor")).toBe(
+      "actor codex-actor is the cheapest capable actor",
+    )
+    expect(gateDisplayLine(NATIVE_ACTOR, "the native actor is the only capable actor available")).toBe(
+      "the native actor is the only capable actor available",
+    )
+    expect(gateDisplayLine("steady", "pinned for this conversation")).toBe("actor steady: pinned for this conversation")
+  })
+})
 
 describe("trackRecordFromOutcomes", () => {
   const records: OutcomeRecord[] = [
