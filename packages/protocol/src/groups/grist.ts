@@ -100,6 +100,8 @@ const ConversationShowParams = Schema.Struct({
  */
 export const GristPostedItem = Schema.Struct({
   sessionID: Session.ID,
+  /** The actor that ran the owning session (S-UNI1): an external agent definition's name; absent for native runs. */
+  actor: optional(Schema.String),
   kind: Schema.Literals(["user", "message", "outcome", "question", "files", "lifecycle"]),
   text: optional(Schema.String),
   status: optional(Schema.Literals(["succeeded", "failed", "interrupted"])),

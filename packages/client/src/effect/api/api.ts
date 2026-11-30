@@ -2353,6 +2353,7 @@ export type GristConversationShowOutput = {
   readonly conversation: Conversation.Info
   readonly stream: ReadonlyArray<{
     readonly sessionID: Session.ID
+    readonly actor?: string | undefined
     readonly kind: "user" | "message" | "outcome" | "question" | "files" | "lifecycle"
     readonly text?: string | undefined
     readonly status?: "succeeded" | "failed" | "interrupted" | undefined
