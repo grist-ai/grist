@@ -1272,6 +1272,7 @@ grist run --format json --auto -s "$SESSION_ID" "Continue: …" &lt; /dev/null</
             <button type="button" class="fs-tab" data-fs-kind="listener">Listeners</button>
             <button type="button" class="fs-tab" data-fs-kind="code_map">Code maps</button>
             <button type="button" class="fs-tab" data-fs-kind="bot">Bots</button>
+            <button type="button" class="fs-tab" data-fs-kind="actor_policy">Actor policy</button>
           </div>
           <div id="team-memory-panel">
           <h2>Team memory</h2>
@@ -1372,6 +1373,28 @@ grist run --format json --auto -s "$SESSION_ID" "Continue: …" &lt; /dev/null</
             <button class="btn" type="submit">Grant</button>
             <span class="muted" id="team-acl-grant-msg" role="status"></span>
           </form>
+          </div>
+          <div id="team-runs-panel">
+          <h2>Actor runs</h2>
+          <p class="muted">
+            One trail across every actor: native runs and external
+            actors alike, with the grade Grist gave each outcome and
+            the cost or usage the run itself reported. Costs are
+            recorded numbers only — a run whose actor reported no
+            cost shows its usage, never an estimate. Graded rows are
+            verified or failed outcomes captured into team memory;
+            unattended listener and workflow runs show their state
+            and the spend the runner reported.
+          </p>
+          <form id="team-runs-filter" class="key-form">
+            <div>
+              <label for="team-runs-container">Container</label>
+              <input id="team-runs-container" maxlength="256" placeholder="repo…" autocomplete="off" />
+            </div>
+            <button class="btn" type="submit">Filter</button>
+            <span class="muted" id="team-runs-msg" role="status"></span>
+          </form>
+          <section class="admin-list" id="team-runs-list"></section>
           </div>
         </section>
         <section class="install">
