@@ -105,6 +105,8 @@ export const GristPostedItem = Schema.Struct({
   kind: Schema.Literals(["user", "message", "outcome", "question", "files", "lifecycle"]),
   text: optional(Schema.String),
   status: optional(Schema.Literals(["succeeded", "failed", "interrupted"])),
+  /** The §4.4 trust grade of an external run's outcome (S-UNI2); only on outcome items of graded external sessions. */
+  grade: optional(Schema.Literals(["verified", "attested", "failed"])),
   files: optional(Schema.Array(Schema.String)),
   event: optional(Schema.String),
   reason: optional(Schema.String),

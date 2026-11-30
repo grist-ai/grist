@@ -18,12 +18,25 @@
  * else is the thread model's.
  */
 
+import type { OutcomeGrade } from "./handoff.js"
 import { itemsFromStoredMessages, type StoredMessage, type ThreadItem } from "./thread-model.js"
 
 export type PostedItem =
   | { kind: "user"; sessionID: string; actor?: string; text: string }
   | { kind: "message"; sessionID: string; actor?: string; text: string }
-  | { kind: "outcome"; sessionID: string; actor?: string; status: "succeeded" | "failed" | "interrupted" }
+  | {
+      kind: "outcome"
+      sessionID: string
+      actor?: string
+      status: "succeeded" | "failed" | "interrupted"
+      /**
+       * The §4.4 trust grade of an external run's outcome (S-UNI2):
+       * verified, attested, or failed. Present only on sessions an
+       * external run recorded with a grade; a native session's outcome
+       * carries none, exactly as it carries no actor.
+       */
+      grade?: OutcomeGrade
+    }
   | { kind: "question"; sessionID: string; actor?: string; reason?: string; rung?: string }
   | { kind: "files"; sessionID: string; actor?: string; files: string[] }
   | { kind: "lifecycle"; sessionID: string; actor?: string; event: string }
@@ -38,6 +51,8 @@ export type PostedSessionInput = {
    * stream with named authors, not an anonymous merge.
    */
   actor?: string
+  /** The §4.4 grade recorded for this session's run (S-UNI2), attached to its outcome item only. */
+  outcomeGrade?: OutcomeGrade
   messages: StoredMessage[]
 }
 
@@ -84,7 +99,12 @@ export function postedStream(sessions: readonly PostedSessionInput[]): PostedIte
       }
       for (const item of itemsFromStoredMessages([message])) {
         const entry = postedItemFromThreadItem(session.sessionID, item)
-        if (entry) posted.push({ ...entry, actor: session.actor })
+        if (!entry) continue
+        posted.push(
+          entry.kind === "outcome" && session.outcomeGrade
+            ? { ...entry, actor: session.actor, grade: session.outcomeGrade }
+            : { ...entry, actor: session.actor },
+        )
       }
     }
   }

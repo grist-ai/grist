@@ -29,6 +29,23 @@ const sessionTwo: StoredMessage[] = [
   msg("idle", { outcome: "succeeded" }),
 ]
 
+describe("postedStream outcome grades (S-UNI2)", () => {
+  test("the session's grade lands on its outcome item only", () => {
+    const stream = postedStream([{ sessionID: "ses_1", actor: "ext-a", outcomeGrade: "failed", messages: sessionOne }])
+    const outcome = stream.find((item) => item.kind === "outcome")
+    expect(outcome).toMatchObject({ kind: "outcome", actor: "ext-a", grade: "failed", status: "succeeded" })
+    for (const item of stream) {
+      if (item.kind !== "outcome") expect("grade" in item).toBe(false)
+    }
+  })
+
+  test("no grade in session metadata means no grade on the item", () => {
+    const stream = postedStream([{ sessionID: "ses_1", messages: sessionOne }])
+    const outcome = stream.find((item) => item.kind === "outcome")
+    expect(outcome && "grade" in outcome).toBe(false)
+  })
+})
+
 describe("postedStream", () => {
   test("two sessions render one continuous stream with no inspect-only detail", () => {
     const stream = postedStream([

@@ -297,6 +297,12 @@ export async function runClaudeActor(input: {
   prompt: string
   directory: string
   signal?: AbortSignal
+  /**
+   * The rendered handoff packet (S-UNI2), delivered through the CLI's
+   * own instruction channel: `--append-system-prompt`, the system
+   * prompt flag Claude Code accepts. The worktree is never written to.
+   */
+  instructions?: string
 }): Promise<ClaudeActorRun> {
   const command = input.adapter.command ?? "claude"
   if (input.signal?.aborted) {
@@ -304,7 +310,13 @@ export async function runClaudeActor(input: {
   }
   const outcome = await spawnActorProcess({
     command,
-    args: ["-p", input.prompt, "--output-format", "json"],
+    args: [
+      "-p",
+      input.prompt,
+      "--output-format",
+      "json",
+      ...(input.instructions ? ["--append-system-prompt", input.instructions] : []),
+    ],
     directory: input.directory,
     signal: input.signal,
   })
@@ -437,6 +449,16 @@ export async function runCodexActor(input: {
   prompt: string
   directory: string
   signal?: AbortSignal
+  /**
+   * The rendered handoff packet (S-UNI2), delivered through the CLI's
+   * own instruction channel: the `developer_instructions` config
+   * override, a field the installed CLI verifiably recognizes (it is
+   * rejected as unknown under `--strict-config` when misspelled, and
+   * accepted when correct). The value is a JSON string, which is also
+   * a valid TOML basic string, the form `-c` parses. The worktree is
+   * never written to.
+   */
+  instructions?: string
 }): Promise<CodexActorRun> {
   const command = input.adapter.command ?? "codex"
   if (input.signal?.aborted) {
@@ -444,7 +466,12 @@ export async function runCodexActor(input: {
   }
   const outcome = await spawnActorProcess({
     command,
-    args: ["exec", "--json", input.prompt],
+    args: [
+      "exec",
+      "--json",
+      ...(input.instructions ? ["-c", `developer_instructions=${JSON.stringify(input.instructions)}`] : []),
+      input.prompt,
+    ],
     directory: input.directory,
     signal: input.signal,
   })

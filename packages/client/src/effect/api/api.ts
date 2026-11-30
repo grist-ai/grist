@@ -2357,6 +2357,7 @@ export type GristConversationShowOutput = {
     readonly kind: "user" | "message" | "outcome" | "question" | "files" | "lifecycle"
     readonly text?: string | undefined
     readonly status?: "succeeded" | "failed" | "interrupted" | undefined
+    readonly grade?: "verified" | "attested" | "failed" | undefined
     readonly files?: ReadonlyArray<string> | undefined
     readonly event?: string | undefined
     readonly reason?: string | undefined
