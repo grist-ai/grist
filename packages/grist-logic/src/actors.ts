@@ -21,6 +21,7 @@ export type AdapterDriver =
   | "cursor"
   | "grok_build"
   | "antigravity"
+  | "acp"
   | "custom"
 export type AdapterCostClass = "subscription_sunk" | "metered_api" | "local_free"
 
@@ -43,6 +44,7 @@ const ADAPTER_DRIVERS: readonly AdapterDriver[] = [
   "cursor",
   "grok_build",
   "antigravity",
+  "acp",
   "custom",
 ]
 const ADAPTER_COST_CLASSES: readonly AdapterCostClass[] = ["subscription_sunk", "metered_api", "local_free"]
@@ -92,15 +94,24 @@ export function agentAdapterValid(value: unknown): boolean {
   return parseAgentAdapter(value) !== undefined
 }
 
-/** Tier 1 CLI actors Grist knows how to detect and drive, by driver. */
+/**
+ * Tier 1 CLI actors Grist knows how to detect and drive, by driver.
+ * The command is the executable the driver's runner actually spawns:
+ * for Cursor that is the standalone agent CLI (`cursor-agent`), not
+ * the editor binary (`cursor`), whose presence says nothing about
+ * the agent CLI; for Antigravity it is `agy`, whose `acp` subcommand
+ * the runner drives. The generic `acp` driver has no fixed binary —
+ * its registration supplies the command — so it is not listed here.
+ */
 export const ACTOR_CLIS: readonly { driver: AdapterDriver; command: string }[] = [
   { driver: "claude_code", command: "claude" },
   { driver: "codex", command: "codex" },
   { driver: "opencode", command: "opencode" },
   { driver: "hermes", command: "hermes" },
   { driver: "openclaw", command: "openclaw" },
-  { driver: "cursor", command: "cursor" },
+  { driver: "cursor", command: "cursor-agent" },
   { driver: "grok_build", command: "grok" },
+  { driver: "antigravity", command: "agy" },
 ]
 
 export type ActorCliDetection = {
@@ -981,6 +992,305 @@ export async function runOpenclawActor(input: {
     return { status: "unavailable", text: "", error: `${command}: ${outcome.spawnError.message}` }
   }
   const parsed = parseOpenclawResult(outcome.stdout)
+  if (outcome.code !== 0 || parsed.isError) {
+    return {
+      status: "failed",
+      text: parsed.text ? parsed.text : outcome.stderr.trim().slice(-1000),
+      ...(parsed.externalSessionID ? { externalSessionID: parsed.externalSessionID } : {}),
+      ...(parsed.costUSD !== undefined ? { costUSD: parsed.costUSD } : {}),
+      ...(parsed.inputTokens !== undefined ? { inputTokens: parsed.inputTokens } : {}),
+      ...(parsed.outputTokens !== undefined ? { outputTokens: parsed.outputTokens } : {}),
+      error: parsed.error ?? `exit code ${outcome.code ?? "unknown"}`,
+    }
+  }
+  return {
+    status: "succeeded",
+    text: parsed.text,
+    ...(parsed.externalSessionID ? { externalSessionID: parsed.externalSessionID } : {}),
+    ...(parsed.costUSD !== undefined ? { costUSD: parsed.costUSD } : {}),
+    ...(parsed.inputTokens !== undefined ? { inputTokens: parsed.inputTokens } : {}),
+    ...(parsed.outputTokens !== undefined ? { outputTokens: parsed.outputTokens } : {}),
+  }
+}
+
+export type CursorResult = {
+  text: string
+  externalSessionID?: string
+  isError: boolean
+  error?: string
+  inputTokens?: number
+  outputTokens?: number
+}
+
+/**
+ * Parse the Cursor agent CLI's `--output-format stream-json` event
+ * stream (NDJSON, one event per line; the shape Cursor's headless
+ * documentation describes and T3 Code's Cursor research records).
+ * The events that carry run facts:
+ *
+ * - `system` with subtype `init` names the session in `session_id`
+ *   (later events repeat it; any sighting is authoritative).
+ * - `assistant` carries one message's content blocks; the text
+ *   blocks fold into the reply. A later message replaces the fold
+ *   only when the terminal record never lands (see below).
+ * - `result` is the terminal record: `result` is the final answer
+ *   text (authoritative over the folded messages, the convention the
+ *   Hermes parser uses for its own terminal record), `is_error` /
+ *   a non-`success` subtype mark failure, and `usage` reports token
+ *   counts in camelCase (`inputTokens`, `outputTokens`). Cursor
+ *   reports no dollar cost, so cost stays absent rather than
+ *   invented.
+ *
+ * On failure the stream may end with no `result` event at all; the
+ * folded assistant text is then the reply and the process exit code
+ * alone grades the run, again the Hermes precedent. Unknown event
+ * types and malformed lines are skipped, never thrown.
+ */
+export function parseCursorEvents(stdout: string): CursorResult {
+  const result: CursorResult = { text: "", isError: false }
+  let folded = ""
+  for (const line of stdout.split("\n")) {
+    const trimmed = line.trim()
+    if (!trimmed) continue
+    let parsed: unknown
+    try {
+      parsed = JSON.parse(trimmed)
+    } catch {
+      continue
+    }
+    const event = recordValue(parsed)
+    if (!event) continue
+    if (typeof event.session_id === "string" && event.session_id.length > 0) {
+      result.externalSessionID = event.session_id
+    }
+    if (event.type === "assistant") {
+      const message = recordValue(event.message)
+      const content = Array.isArray(message?.content) ? message.content : Array.isArray(event.content) ? event.content : []
+      const text = content
+        .map((block) => recordValue(block))
+        .flatMap((block) => (block?.type === "text" && typeof block.text === "string" ? [block.text] : []))
+        .join("")
+      if (text) folded = text
+      else if (typeof event.text === "string" && event.text.length > 0) folded = event.text
+      continue
+    }
+    if (event.type === "result") {
+      if (typeof event.result === "string") result.text = event.result
+      const subtype = typeof event.subtype === "string" ? event.subtype : undefined
+      if (event.is_error === true || (subtype !== undefined && subtype !== "success")) result.isError = true
+      const usage = recordValue(event.usage)
+      const inputTokens = usage ? finiteNumber(usage.inputTokens) : undefined
+      const outputTokens = usage ? finiteNumber(usage.outputTokens) : undefined
+      if (inputTokens !== undefined) result.inputTokens = inputTokens
+      if (outputTokens !== undefined) result.outputTokens = outputTokens
+      continue
+    }
+  }
+  if (!result.text && folded) result.text = folded
+  return result
+}
+
+export type CursorActorRun = ActorRun
+
+/**
+ * The cursor adapter spine (UNI spec §5, local process transport):
+ * spawn the Cursor agent CLI in print mode, `cursor-agent -p
+ * <prompt> --output-format stream-json --workspace <dir>`, and fold
+ * its event stream into the shared run shape. T3 Code drives Cursor
+ * through the `@cursor/sdk` library instead; Grist's contract is
+ * the provider's own CLI in its documented headless mode (the same
+ * judgment S-UNI4 made for Codex), which keeps the actor on its own
+ * login on the user's machine with no library in the loop.
+ *
+ * No `--force` and no `--trust`: print mode's own documented
+ * posture is that actions which run without approval run and the
+ * rest are rejected, and a workspace Cursor does not trust fails
+ * with Cursor's own error — the run keeps the CLI's permission
+ * posture rather than widening it, the opencode precedent. Cursor
+ * has no per-run system prompt flag Grist can honestly use (its
+ * rules files are the user's own), so the handoff packet arrives
+ * through the prompt prefix (§5.3's last resort, recorded as such);
+ * should an instruction text ever be handed to this runner
+ * directly, it is prefixed the same way rather than dropped.
+ * Process discipline is the shared one.
+ */
+export async function runCursorActor(input: {
+  adapter: AgentAdapter
+  prompt: string
+  directory: string
+  signal?: AbortSignal
+  instructions?: string
+}): Promise<CursorActorRun> {
+  const command = input.adapter.command ?? "cursor-agent"
+  if (input.signal?.aborted) {
+    return { status: "interrupted", text: "", error: "aborted before start" }
+  }
+  const prompt = input.instructions ? `${input.instructions}\n\n${input.prompt}` : input.prompt
+  const outcome = await spawnActorProcess({
+    command,
+    args: ["-p", prompt, "--output-format", "stream-json", "--workspace", input.directory],
+    directory: input.directory,
+    signal: input.signal,
+  })
+  if (outcome.aborted) {
+    return { status: "interrupted", text: outcome.stdout.trim(), error: "interrupted" }
+  }
+  if (outcome.spawnError) {
+    return { status: "unavailable", text: "", error: `${command}: ${outcome.spawnError.message}` }
+  }
+  const parsed = parseCursorEvents(outcome.stdout)
+  if (outcome.code !== 0 || parsed.isError) {
+    return {
+      status: "failed",
+      text: parsed.text ? parsed.text : outcome.stderr.trim().slice(-1000),
+      ...(parsed.externalSessionID ? { externalSessionID: parsed.externalSessionID } : {}),
+      ...(parsed.inputTokens !== undefined ? { inputTokens: parsed.inputTokens } : {}),
+      ...(parsed.outputTokens !== undefined ? { outputTokens: parsed.outputTokens } : {}),
+      error: parsed.isError ? "cursor reported an error result" : `exit code ${outcome.code ?? "unknown"}`,
+    }
+  }
+  return {
+    status: "succeeded",
+    text: parsed.text,
+    ...(parsed.externalSessionID ? { externalSessionID: parsed.externalSessionID } : {}),
+    ...(parsed.inputTokens !== undefined ? { inputTokens: parsed.inputTokens } : {}),
+    ...(parsed.outputTokens !== undefined ? { outputTokens: parsed.outputTokens } : {}),
+  }
+}
+
+export type GrokResult = {
+  text: string
+  externalSessionID?: string
+  isError: boolean
+  error?: string
+  costUSD?: number
+  inputTokens?: number
+  outputTokens?: number
+}
+
+/**
+ * Parse the Grok CLI's headless `--output-format json` document:
+ * exactly one JSON object, printed when the run completes (the
+ * shape xAI's own headless-mode guide specifies). The fields that
+ * carry run facts:
+ *
+ * - `text` is the reply; `sessionId` names the session (the guide:
+ *   "useful for resuming the conversation later").
+ * - `stopReason` is the ACP stop token (`end_turn`, `max_tokens`,
+ *   `max_turn_requests`, `refusal`, `cancelled`). Only `refusal` is
+ *   graded an error here; the rest ride the process exit code,
+ *   which the CLI itself sets non-zero for a max-turns stop.
+ * - `usage` carries token counts (`input_tokens` is the uncached
+ *   count, cache reads reported separately; the shared run shape
+ *   has no cache fields, so the reported input/output counts are
+ *   carried as named).
+ * - `total_cost_usd` is present only when the server reported a
+ *   complete cost (the guide: "Absence means unreported or
+ *   incomplete, never free"), so it is carried only when present.
+ * - A failure is an error object, `{"type":"error","message":…}`,
+ *   with a non-zero exit; its message is the CLI's own words.
+ *
+ * Output that is not that object falls back honestly to the plain
+ * text itself, the Claude parser's posture.
+ */
+export function parseGrokResult(stdout: string): GrokResult {
+  const fallback: GrokResult = { text: stdout.trim(), isError: false }
+  let parsed: unknown
+  try {
+    parsed = JSON.parse(stdout.trim())
+  } catch {
+    return fallback
+  }
+  const record = recordValue(parsed)
+  if (!record) return fallback
+  if (record.type === "error") {
+    return {
+      text: "",
+      isError: true,
+      ...(typeof record.message === "string" && record.message.length > 0
+        ? { error: record.message }
+        : {}),
+      ...(typeof record.sessionId === "string" && record.sessionId.length > 0
+        ? { externalSessionID: record.sessionId }
+        : {}),
+    }
+  }
+  if (typeof record.text !== "string") return fallback
+  const usage = recordValue(record.usage)
+  const inputTokens = usage ? finiteNumber(usage.input_tokens) : undefined
+  const outputTokens = usage ? finiteNumber(usage.output_tokens) : undefined
+  const costUSD = finiteNumber(record.total_cost_usd)
+  const stopReason = typeof record.stopReason === "string" ? record.stopReason : undefined
+  return {
+    text: record.text,
+    ...(typeof record.sessionId === "string" && record.sessionId.length > 0
+      ? { externalSessionID: record.sessionId }
+      : {}),
+    isError: stopReason === "refusal",
+    ...(stopReason === "refusal" ? { error: "grok refused the prompt (stopReason refusal)" } : {}),
+    ...(costUSD !== undefined ? { costUSD } : {}),
+    ...(inputTokens !== undefined ? { inputTokens } : {}),
+    ...(outputTokens !== undefined ? { outputTokens } : {}),
+  }
+}
+
+export type GrokActorRun = ActorRun
+
+/**
+ * The grok_build adapter spine (UNI spec §5, local process
+ * transport): spawn `grok -p <prompt> --output-format json --cwd
+ * <dir> --no-auto-update` — the CLI's documented headless mode for
+ * scripts (xAI's headless guide recommends `--no-auto-update` for
+ * automated environments, so a run never mutates its own tool
+ * mid-task). T3 Code drives Grok over ACP (`grok agent stdio`)
+ * with xAI's extension notifications; that transport serves T3's
+ * interactive surface (steering, per-prompt completion signals),
+ * while Grist's one-shot contract is satisfied by the headless
+ * mode the provider documents for exactly this use — the Codex
+ * judgment again. Grok also remains reachable through the generic
+ * ACP runner for anyone who registers it that way.
+ *
+ * The handoff packet rides the CLI's own instruction channel:
+ * `--rules`, the headless flag the guide describes as custom rules
+ * for the system prompt. No `--always-approve` and no
+ * `--permission-mode`: the run keeps the CLI's own permission
+ * posture, like every other runner. Process discipline is the
+ * shared one.
+ */
+export async function runGrokActor(input: {
+  adapter: AgentAdapter
+  prompt: string
+  directory: string
+  signal?: AbortSignal
+  /** The rendered handoff packet (S-UNI2), delivered through the `--rules` system-prompt channel described above. */
+  instructions?: string
+}): Promise<GrokActorRun> {
+  const command = input.adapter.command ?? "grok"
+  if (input.signal?.aborted) {
+    return { status: "interrupted", text: "", error: "aborted before start" }
+  }
+  const outcome = await spawnActorProcess({
+    command,
+    args: [
+      "-p",
+      input.prompt,
+      "--output-format",
+      "json",
+      "--cwd",
+      input.directory,
+      "--no-auto-update",
+      ...(input.instructions ? ["--rules", input.instructions] : []),
+    ],
+    directory: input.directory,
+    signal: input.signal,
+  })
+  if (outcome.aborted) {
+    return { status: "interrupted", text: outcome.stdout.trim(), error: "interrupted" }
+  }
+  if (outcome.spawnError) {
+    return { status: "unavailable", text: "", error: `${command}: ${outcome.spawnError.message}` }
+  }
+  const parsed = parseGrokResult(outcome.stdout)
   if (outcome.code !== 0 || parsed.isError) {
     return {
       status: "failed",

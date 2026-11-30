@@ -10,11 +10,15 @@ import {
   parseAgentAdapter,
   parseClaudeResult,
   parseCodexEvents,
+  parseCursorEvents,
+  parseGrokResult,
   parseHermesEvents,
   parseOpenclawResult,
   parseOpencodeEvents,
   runClaudeActor,
   runCodexActor,
+  runCursorActor,
+  runGrokActor,
   runHermesActor,
   runOpenclawActor,
   runOpencodeActor,
@@ -49,6 +53,15 @@ describe("parseAgentAdapter (UNI spec §4.2)", () => {
     expect(agentAdapterValid({ tier: "mcp", driver: "custom", cost_class: "local_free", capabilities: ["chat"] })).toBe(
       true,
     )
+    expect(
+      agentAdapterValid({
+        tier: "local_cli",
+        driver: "acp",
+        command: "my-agent --acp",
+        cost_class: "subscription_sunk",
+        capabilities: ["code.edit"],
+      }),
+    ).toBe(true)
   })
 
   test("rejects non-objects and out-of-list tier, driver, and cost class", () => {
@@ -93,8 +106,9 @@ describe("detectActorClis", () => {
       { driver: "opencode", command: "opencode" },
       { driver: "hermes", command: "hermes" },
       { driver: "openclaw", command: "openclaw" },
-      { driver: "cursor", command: "cursor" },
+      { driver: "cursor", command: "cursor-agent" },
       { driver: "grok_build", command: "grok" },
+      { driver: "antigravity", command: "agy" },
     ])
   })
 
@@ -893,6 +907,317 @@ describe("runOpenclawActor", () => {
     expect(args).toContain("--json")
     expect(args).toContain("HANDOFF MARKER: do not retry the guess")
     expect(args).toContain("the ask")
+  })
+})
+
+const CURSOR_SUCCESS_STREAM = [
+  JSON.stringify({
+    type: "system",
+    subtype: "init",
+    session_id: "cur_sess_1",
+    cwd: "/repo",
+    model: "auto",
+    permissionMode: "default",
+  }),
+  JSON.stringify({
+    type: "assistant",
+    session_id: "cur_sess_1",
+    message: { role: "assistant", content: [{ type: "text", text: "Working on it." }] },
+  }),
+  JSON.stringify({
+    type: "tool_call",
+    subtype: "started",
+    session_id: "cur_sess_1",
+    call_id: "call_1",
+    tool_call: { writeToolCall: { args: { path: "a.txt" } } },
+  }),
+  JSON.stringify({
+    type: "assistant",
+    session_id: "cur_sess_1",
+    message: { role: "assistant", content: [{ type: "text", text: "All fixed." }] },
+  }),
+  JSON.stringify({
+    type: "result",
+    subtype: "success",
+    is_error: false,
+    duration_ms: 3200,
+    result: "All fixed.",
+    session_id: "cur_sess_1",
+    usage: { inputTokens: 1500, outputTokens: 120, cacheReadTokens: 900, cacheWriteTokens: 0 },
+  }),
+].join("\n")
+
+const CURSOR_ERROR_STREAM = [
+  JSON.stringify({ type: "system", subtype: "init", session_id: "cur_sess_2", permissionMode: "default" }),
+  JSON.stringify({
+    type: "result",
+    subtype: "error",
+    is_error: true,
+    duration_ms: 800,
+    result: "You've hit your usage limit. Set a spend limit to continue.",
+    session_id: "cur_sess_2",
+  }),
+].join("\n")
+
+describe("parseCursorEvents", () => {
+  test("folds a recorded success stream: the result record is authoritative for text and usage", () => {
+    expect(parseCursorEvents(CURSOR_SUCCESS_STREAM)).toEqual({
+      text: "All fixed.",
+      externalSessionID: "cur_sess_1",
+      isError: false,
+      inputTokens: 1500,
+      outputTokens: 120,
+    })
+  })
+
+  test("an error result reports failure and keeps its message as the text", () => {
+    const parsed = parseCursorEvents(CURSOR_ERROR_STREAM)
+    expect(parsed.isError).toBe(true)
+    expect(parsed.text).toContain("usage limit")
+    expect(parsed.externalSessionID).toBe("cur_sess_2")
+  })
+
+  test("without a result event the last assistant message is the reply", () => {
+    const stream = [
+      JSON.stringify({ type: "system", subtype: "init", session_id: "cur_sess_3" }),
+      "not json at all",
+      JSON.stringify({
+        type: "assistant",
+        session_id: "cur_sess_3",
+        message: { role: "assistant", content: [{ type: "text", text: "partial answer" }] },
+      }),
+      JSON.stringify({ type: "some.future.event", session_id: "cur_sess_3" }),
+    ].join("\n")
+    expect(parseCursorEvents(stream)).toEqual({
+      text: "partial answer",
+      externalSessionID: "cur_sess_3",
+      isError: false,
+    })
+  })
+})
+
+describe("runCursorActor", () => {
+  const adapterFor = (command: string): AgentAdapter => ({ ...VALID, driver: "cursor", command })
+
+  test("a stub printing a recorded stream succeeds with its parsed fields and no invented cost", async () => {
+    const dir = stubDir({ stub: `#!/bin/sh\ncat <<'EOF'\n${CURSOR_SUCCESS_STREAM}\nEOF\n` })
+    const run = await runCursorActor({ adapter: adapterFor(path.join(dir, "stub")), prompt: "fix", directory: dir })
+    expect(run).toEqual({
+      status: "succeeded",
+      text: "All fixed.",
+      externalSessionID: "cur_sess_1",
+      inputTokens: 1500,
+      outputTokens: 120,
+    })
+  })
+
+  test("an error result fails the run even at exit zero", async () => {
+    const dir = stubDir({ stub: `#!/bin/sh\ncat <<'EOF'\n${CURSOR_ERROR_STREAM}\nEOF\n` })
+    const run = await runCursorActor({ adapter: adapterFor(path.join(dir, "stub")), prompt: "fix", directory: dir })
+    expect(run.status).toBe("failed")
+    expect(run.error).toBe("cursor reported an error result")
+    expect(run.externalSessionID).toBe("cur_sess_2")
+  })
+
+  test("a stream with no result event and a non-zero exit fails with stderr", async () => {
+    const dir = stubDir({ stub: "#!/bin/sh\necho 'workspace is not trusted' >&2\nexit 1\n" })
+    const run = await runCursorActor({ adapter: adapterFor(path.join(dir, "stub")), prompt: "fix", directory: dir })
+    expect(run.status).toBe("failed")
+    expect(run.text).toContain("not trusted")
+  })
+
+  test("a nonexistent command is unavailable and names the command", async () => {
+    const missing = path.join(os.tmpdir(), "grist-actors-no-such-binary")
+    const run = await runCursorActor({ adapter: adapterFor(missing), prompt: "fix", directory: os.tmpdir() })
+    expect(run.status).toBe("unavailable")
+    expect(run.error).toContain(missing)
+  })
+
+  test("aborting mid-run interrupts the child", async () => {
+    const dir = stubDir({ stub: "#!/bin/sh\nexec sleep 5\n" })
+    const controller = new AbortController()
+    const pending = runCursorActor({
+      adapter: adapterFor(path.join(dir, "stub")),
+      prompt: "fix",
+      directory: dir,
+      signal: controller.signal,
+    })
+    setTimeout(() => controller.abort(), 100)
+    const run = await pending
+    expect(run.status).toBe("interrupted")
+  })
+
+  test("the invocation is print mode with the workspace pinned, and instructions are prefixed", async () => {
+    const dir = stubDir({
+      "cursor-args": [
+        "#!/bin/sh",
+        'printf "%s\\n" "$@" > args.txt',
+        `cat <<'EOF'\n${CURSOR_SUCCESS_STREAM}\nEOF`,
+      ].join("\n"),
+    })
+    const run = await runCursorActor({
+      adapter: adapterFor(path.join(dir, "cursor-args")),
+      prompt: "the ask",
+      directory: dir,
+      instructions: "HANDOFF MARKER: do not retry the guess",
+    })
+    expect(run.status).toBe("succeeded")
+    const args = fs.readFileSync(path.join(dir, "args.txt"), "utf8")
+    expect(args).toContain("-p")
+    expect(args).toContain("stream-json")
+    expect(args).toContain("--workspace")
+    expect(args).toContain(dir)
+    expect(args).not.toContain("--force")
+    expect(args).toContain("HANDOFF MARKER: do not retry the guess")
+    expect(args).toContain("the ask")
+  })
+})
+
+const GROK_SUCCESS_JSON = JSON.stringify({
+  text: "All fixed.",
+  stopReason: "end_turn",
+  sessionId: "grok-sess-1",
+  requestId: "req-1",
+  num_turns: 3,
+  usage: {
+    input_tokens: 7210,
+    cache_read_input_tokens: 41000,
+    cache_creation_input_tokens: 0,
+    output_tokens: 1893,
+    reasoning_tokens: 412,
+    total_tokens: 50103,
+  },
+  modelUsage: { "grok-test": { inputTokens: 7210, outputTokens: 1893, cacheReadInputTokens: 41000, modelCalls: 3, costUSD: 0.012 } },
+  total_cost_usd: 0.012,
+  total_cost_usd_ticks: 120000000,
+})
+
+const GROK_NO_COST_JSON = JSON.stringify({
+  text: "Done, no cost stamped.",
+  stopReason: "end_turn",
+  sessionId: "grok-sess-2",
+  requestId: "req-2",
+  num_turns: 1,
+  usage: { input_tokens: 100, cache_read_input_tokens: 0, cache_creation_input_tokens: 0, output_tokens: 10, reasoning_tokens: 0, total_tokens: 110 },
+})
+
+describe("parseGrokResult", () => {
+  test("parses the headless document: text, session id, usage, and cost as reported", () => {
+    expect(parseGrokResult(GROK_SUCCESS_JSON)).toEqual({
+      text: "All fixed.",
+      externalSessionID: "grok-sess-1",
+      isError: false,
+      costUSD: 0.012,
+      inputTokens: 7210,
+      outputTokens: 1893,
+    })
+  })
+
+  test("an unstamped cost stays absent, never zero", () => {
+    const parsed = parseGrokResult(GROK_NO_COST_JSON)
+    expect(parsed.costUSD).toBeUndefined()
+    expect(parsed.inputTokens).toBe(100)
+    expect(parsed.outputTokens).toBe(10)
+    expect(parsed.isError).toBe(false)
+  })
+
+  test("an error object reports the CLI's message", () => {
+    expect(parseGrokResult('{"type":"error","message":"Couldn\'t start session: not logged in"}')).toEqual({
+      text: "",
+      isError: true,
+      error: "Couldn't start session: not logged in",
+    })
+  })
+
+  test("a refusal stop reason is an error; other stop reasons are not", () => {
+    const refusal = parseGrokResult(JSON.stringify({ text: "", stopReason: "refusal", sessionId: "grok-sess-3" }))
+    expect(refusal.isError).toBe(true)
+    expect(refusal.error).toContain("refusal")
+    const maxTokens = parseGrokResult(JSON.stringify({ text: "partial", stopReason: "max_tokens", sessionId: "grok-sess-4" }))
+    expect(maxTokens.isError).toBe(false)
+    expect(maxTokens.text).toBe("partial")
+  })
+
+  test("output that is not the document falls back to the plain text itself", () => {
+    expect(parseGrokResult("  plain answer\n")).toEqual({ text: "plain answer", isError: false })
+  })
+})
+
+describe("runGrokActor", () => {
+  const adapterFor = (command: string): AgentAdapter => ({ ...VALID, driver: "grok_build", command })
+
+  test("a stub printing the recorded document succeeds with its parsed fields", async () => {
+    const dir = stubDir({ stub: `#!/bin/sh\ncat <<'EOF'\n${GROK_SUCCESS_JSON}\nEOF\n` })
+    const run = await runGrokActor({ adapter: adapterFor(path.join(dir, "stub")), prompt: "fix", directory: dir })
+    expect(run).toEqual({
+      status: "succeeded",
+      text: "All fixed.",
+      externalSessionID: "grok-sess-1",
+      costUSD: 0.012,
+      inputTokens: 7210,
+      outputTokens: 1893,
+    })
+  })
+
+  test("an error document exiting non-zero fails with the CLI's message", async () => {
+    const dir = stubDir({
+      stub: [
+        "#!/bin/sh",
+        "cat <<'EOF'",
+        '{"type":"error","message":"Couldn\'t start session: not logged in"}',
+        "EOF",
+        "exit 1",
+      ].join("\n"),
+    })
+    const run = await runGrokActor({ adapter: adapterFor(path.join(dir, "stub")), prompt: "fix", directory: dir })
+    expect(run.status).toBe("failed")
+    expect(run.error).toBe("Couldn't start session: not logged in")
+  })
+
+  test("a nonexistent command is unavailable and names the command", async () => {
+    const missing = path.join(os.tmpdir(), "grist-actors-no-such-binary")
+    const run = await runGrokActor({ adapter: adapterFor(missing), prompt: "fix", directory: os.tmpdir() })
+    expect(run.status).toBe("unavailable")
+    expect(run.error).toContain(missing)
+  })
+
+  test("aborting mid-run interrupts the child", async () => {
+    const dir = stubDir({ stub: "#!/bin/sh\nexec sleep 5\n" })
+    const controller = new AbortController()
+    const pending = runGrokActor({
+      adapter: adapterFor(path.join(dir, "stub")),
+      prompt: "fix",
+      directory: dir,
+      signal: controller.signal,
+    })
+    setTimeout(() => controller.abort(), 100)
+    const run = await pending
+    expect(run.status).toBe("interrupted")
+  })
+
+  test("instructions ride the --rules channel and auto-update is suppressed", async () => {
+    const dir = stubDir({
+      "grok-args": [
+        "#!/bin/sh",
+        'printf "%s\\n" "$@" > args.txt',
+        `cat <<'EOF'\n${GROK_SUCCESS_JSON}\nEOF`,
+      ].join("\n"),
+    })
+    const run = await runGrokActor({
+      adapter: adapterFor(path.join(dir, "grok-args")),
+      prompt: "the ask",
+      directory: dir,
+      instructions: "HANDOFF MARKER: do not retry the guess",
+    })
+    expect(run.status).toBe("succeeded")
+    const args = fs.readFileSync(path.join(dir, "args.txt"), "utf8")
+    expect(args).toContain("-p")
+    expect(args).toContain("json")
+    expect(args).toContain("--no-auto-update")
+    expect(args).toContain("--rules")
+    expect(args).toContain("HANDOFF MARKER: do not retry the guess")
+    expect(args).toContain("the ask")
+    expect(args).not.toContain("--always-approve")
   })
 })
 

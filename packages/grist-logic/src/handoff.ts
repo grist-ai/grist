@@ -221,21 +221,35 @@ export function renderHandoffPacket(packet: HandoffPacket): string {
 }
 
 /**
- * The best rendering a driver genuinely accepts (§5.3). Three runners
+ * The best rendering a driver genuinely accepts (§5.3). Five runners
  * take a real instruction channel: Claude Code accepts
  * `--append-system-prompt`, Codex accepts the `developer_instructions`
- * config override, and OpenCode accepts an agent defined through
- * inline config content whose `prompt` is its system prompt. The
+ * config override, OpenCode accepts an agent defined through
+ * inline config content whose `prompt` is its system prompt, Grok
+ * accepts `--rules` (its headless flag for custom system-prompt
+ * rules), and Antigravity accepts its ACP session/new `_meta`
+ * system-prompt append, advertised in its initialize result (the
+ * ACP runner falls back to the prefix for an agent that does not
+ * advertise it, so the packet is delivered either way). The
  * worktree brief file that tops the ladder would mean writing into
  * CLAUDE.md / AGENTS.md, which are the user's own files, so the
  * instruction channel is the best available that leaves the worktree
- * untouched. Drivers without an instruction channel (Hermes and
- * OpenClaw: their rules files are likewise the user's own, and
- * neither documents a per-run system prompt flag) fall back to the
- * prompt prefix, honestly recorded as such.
+ * untouched. Drivers without an instruction channel (Hermes,
+ * OpenClaw and Cursor: their rules files are likewise the user's
+ * own, and none documents a per-run system prompt flag; the generic
+ * ACP driver: the protocol has no standard system-prompt parameter)
+ * fall back to the prompt prefix, honestly recorded as such.
  */
 export function handoffRenderingFor(driver: AdapterDriver): HandoffRendering {
-  if (driver === "claude_code" || driver === "codex" || driver === "opencode") return "system_prompt"
+  if (
+    driver === "claude_code" ||
+    driver === "codex" ||
+    driver === "opencode" ||
+    driver === "grok_build" ||
+    driver === "antigravity"
+  ) {
+    return "system_prompt"
+  }
   return "prompt_prefix"
 }
 

@@ -190,6 +190,20 @@ describe("renderInvocation (UNI spec §5.3)", () => {
     expect(invocation.prompt.startsWith("# Handoff from Grist")).toBe(true)
     expect(invocation.prompt.endsWith("the ask")).toBe(true)
   })
+
+  test("grok_build and antigravity render through their instruction channels; cursor and acp take the prefix", () => {
+    expect(handoffRenderingFor("grok_build")).toBe("system_prompt")
+    const grok = renderInvocation({ driver: "grok_build", packet, basePrompt: "the ask" })
+    expect(grok.rendering).toBe("system_prompt")
+    expect(grok.prompt).toBe("the ask")
+    expect(grok.instructions).toContain("# Handoff from Grist")
+    expect(handoffRenderingFor("antigravity")).toBe("system_prompt")
+    const antigravity = renderInvocation({ driver: "antigravity", packet, basePrompt: "the ask" })
+    expect(antigravity.rendering).toBe("system_prompt")
+    expect(antigravity.instructions).toContain("# Handoff from Grist")
+    expect(handoffRenderingFor("cursor")).toBe("prompt_prefix")
+    expect(handoffRenderingFor("acp")).toBe("prompt_prefix")
+  })
 })
 
 describe("packet storage", () => {
