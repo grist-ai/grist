@@ -745,6 +745,10 @@ const Root = Spec.make(typeof OPENCODE_CLI_NAME === "string" ? OPENCODE_CLI_NAME
                   Flag.withDescription("Comma-separated subset of the gateway tools the token may call (default: all six)"),
                   Flag.optional,
                 ),
+                gateway: Flag.Boolean("gateway").pipe(
+                  Flag.withDescription("Mint at the team endpoint (gateway) instead of locally, for a hosted run on another machine (S-MCPG4)"),
+                  Flag.withDefault(false),
+                ),
                 format: Flag.Literals("format", ["default", "json"]).pipe(
                   Flag.withDescription("Output format"),
                   Flag.withDefault("default"),
@@ -754,6 +758,10 @@ const Root = Spec.make(typeof OPENCODE_CLI_NAME === "string" ? OPENCODE_CLI_NAME
             Spec.make("list", {
               description: "List this repository's run-scoped tokens: scope, expiry, and whether each is live, expired or ended",
               params: {
+                gateway: Flag.Boolean("gateway").pipe(
+                  Flag.withDescription("List the team endpoint's (gateway) run tokens instead of this repository's local ones (S-MCPG4)"),
+                  Flag.withDefault(false),
+                ),
                 format: Flag.Literals("format", ["default", "json"]).pipe(
                   Flag.withDescription("Output format"),
                   Flag.withDefault("default"),
@@ -764,6 +772,10 @@ const Root = Spec.make(typeof OPENCODE_CLI_NAME === "string" ? OPENCODE_CLI_NAME
               description: "End a run-scoped token now (run end or revocation); it is dead from this moment even inside its TTL",
               params: {
                 id: Argument.String("id").pipe(Argument.withDescription("Token id, from grist mcp token list")),
+                gateway: Flag.Boolean("gateway").pipe(
+                  Flag.withDescription("End a team endpoint (gateway) run token instead of a local one (S-MCPG4)"),
+                  Flag.withDefault(false),
+                ),
                 format: Flag.Literals("format", ["default", "json"]).pipe(
                   Flag.withDescription("Output format"),
                   Flag.withDefault("default"),

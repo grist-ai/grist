@@ -1,6 +1,13 @@
 import { EOL } from "node:os"
 import { Effect, Option } from "effect"
-import { containerForDirectory, MCP_TOOL_NAMES, mintRunToken } from "@grist-ai/logic"
+import {
+  containerForDirectory,
+  INVITE_REQUIRED_MESSAGE,
+  loadInviteConfig,
+  MCP_TOOL_NAMES,
+  mintGatewayRunToken,
+  mintRunToken,
+} from "@grist-ai/logic"
 import { Commands } from "../../commands"
 import { Runtime } from "../../../framework/runtime"
 
@@ -38,6 +45,61 @@ export default Runtime.handler(Commands.commands.mcp.commands.token.commands.min
         process.exitCode = 1
         return
       }
+    }
+    if (input.gateway) {
+      // The team endpoint's token (S-MCPG4): minted at the gateway
+      // with the account's own credential, for a run that will call
+      // /v1/mcp from another machine. Same one-time display, same
+      // hash-only storage, on the gateway's side of the wire.
+      const config = loadInviteConfig()
+      if (!config) {
+        process.stderr.write(INVITE_REQUIRED_MESSAGE + EOL)
+        process.exitCode = 1
+        return
+      }
+      const ttlMinutes = Option.getOrUndefined(input.ttl)
+      try {
+        const minted = await mintGatewayRunToken(config, {
+          container: Option.getOrUndefined(input.container) ?? containerForDirectory(cwd),
+          conversationId: Option.getOrUndefined(input.conversation),
+          sessionId: Option.getOrUndefined(input.session),
+          actor: Option.getOrUndefined(input.actor),
+          ...(tools ? { tools } : {}),
+          ...(ttlMinutes !== undefined ? { ttlMs: ttlMinutes * 60_000 } : {}),
+        })
+        if (input.format === "json") {
+          process.stdout.write(
+            JSON.stringify({
+              token: minted.token,
+              id: minted.id,
+              container: minted.container,
+              conversation: minted.conversation_id,
+              session: minted.session_id,
+              actor: minted.actor,
+              tools: minted.tools,
+              expires_at: minted.expires_at,
+            }) + EOL,
+          )
+          return
+        }
+        process.stdout.write(
+          `Run token for the team endpoint (shown once, only its hash is stored at the gateway):` +
+            EOL +
+            minted.token +
+            EOL +
+            EOL,
+        )
+        process.stdout.write(
+          `id ${minted.id} · container ${minted.container} · tools ${minted.tools.join(", ")} · expires ${new Date(minted.expires_at).toISOString()}` +
+            EOL +
+            `Give it to the hosted agent as the team endpoint credential (Authorization: Bearer <token> on ${config.gatewayUrl}/v1/mcp). End it with: grist mcp token end ${minted.id} --gateway` +
+            EOL,
+        )
+      } catch (error) {
+        process.stderr.write((error instanceof Error ? error.message : String(error)) + EOL)
+        process.exitCode = 1
+      }
+      return
     }
     const ttlMinutes = Option.getOrUndefined(input.ttl)
     const { token, record } = mintRunToken(cwd, {
