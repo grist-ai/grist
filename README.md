@@ -35,7 +35,9 @@ provider account (OpenRouter, Vercel AI Gateway, or any OpenAI-compatible
 endpoint) with zero markup. Grist never holds your inference budget.
 
 Grist is also a layer under the coding agents you already use. Register
-Claude Code, Codex, OpenCode, Hermes, or OpenClaw as an **actor** and Grist
+Claude Code, Codex, OpenCode, Hermes, OpenClaw, Cursor, Grok Build, or
+Antigravity as an **actor**, or any agent that speaks the Agent Client
+Protocol (ACP) by command alone, and Grist
 drives it in the same conversations, then grades its work itself: an outcome
 is **verified** only when Grist re-runs the repo's checks over a real diff,
 **attested** when the agent merely reported it (kept in a separate store,
@@ -86,7 +88,8 @@ plugin (now tracking upstream v2.0.32). What changed:
 Latest release: **0.1.27** (CLI + desktop, November 2026).
 
 - **Universal interface**: the coding agents you already use
-  (Claude Code, Codex, OpenCode, Hermes, OpenClaw) register as actors,
+  (Claude Code, Codex, OpenCode, Hermes, OpenClaw, Cursor, Grok Build,
+  Antigravity, and any ACP-speaking agent registered by command) register as actors,
   agent definitions that run under Grist: `grist actors detect`, `grist run
   --actor <name>`. Their runs land in the same conversations, and Grist
   grades every outcome itself: verified (its own re-run of the repo's
