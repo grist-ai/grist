@@ -54,6 +54,7 @@ describe("agent adapter parsing (universal interface spec v1 §4.2/§5, S-UNI1)"
       "cursor",
       "grok_build",
       "antigravity",
+      "acp",
       "custom",
     ] as const) {
       expect(parseAgentAdapter(adapter({ driver }))?.driver).toBe(driver)
