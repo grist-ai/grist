@@ -700,7 +700,7 @@ const Root = Spec.make(typeof OPENCODE_CLI_NAME === "string" ? OPENCODE_CLI_NAME
         }),
         Spec.make("serve", {
           description:
-            "Serve this project's team skills over MCP from the local endpoint (S-MCPG1): the skills in the local team sync state, at the versions materialization serves, RBAC-filtered by that state. Stdio for local CLI agents, or streamable HTTP on loopback for local apps",
+            "Serve this project's team skills and Grist tools over MCP from the local endpoint (S-MCPG1, S-MCPG2): skills from the local team sync state at the versions materialization serves, plus memory recall, failed approaches, code maps, filesystem reads, outcome proposals and inbox parking. Callers are the machine owner, or a run-scoped token (grist mcp token mint) that narrows the view to one container, one conversation, one run. Stdio for local CLI agents, or streamable HTTP on loopback for local apps",
           params: {
             transport: Flag.Literals("transport", ["stdio", "http"]).pipe(
               Flag.withDescription("Transport to serve: stdio (default) or streamable HTTP on 127.0.0.1"),
@@ -711,6 +711,65 @@ const Root = Spec.make(typeof OPENCODE_CLI_NAME === "string" ? OPENCODE_CLI_NAME
               Flag.withDefault(8931),
             ),
           },
+        }),
+        Spec.make("token", {
+          description:
+            "Run-scoped tokens for the local MCP endpoint (S-MCPG2): a token scopes one MCP caller to one container, one conversation and one run, with the gateway tool set, and expires at run end or after a short TTL. It is never a standing team key",
+          commands: [
+            Spec.make("mint", {
+              description:
+                "Mint a run-scoped token for an MCP caller you are about to run (an external agent with no adapter, a hosted agent, a brokered run). The token is shown exactly once; only its hash is stored",
+              params: {
+                container: Flag.String("container").pipe(
+                  Flag.withDescription("Container the token may read and propose into (defaults to this repository's)"),
+                  Flag.optional,
+                ),
+                conversation: Flag.String("conversation").pipe(
+                  Flag.withDescription("Conversation the token belongs to"),
+                  Flag.optional,
+                ),
+                session: Flag.String("session").pipe(
+                  Flag.withDescription("Run (session) id the token is minted for"),
+                  Flag.optional,
+                ),
+                actor: Flag.String("actor").pipe(
+                  Flag.withDescription("Actor name the token's calls and outcomes are attributed to"),
+                  Flag.optional,
+                ),
+                ttl: Flag.Int("ttl-minutes").pipe(
+                  Flag.withDescription("Token lifetime in minutes (default 60); run end closes it sooner"),
+                  Flag.optional,
+                ),
+                tools: Flag.String("tools").pipe(
+                  Flag.withDescription("Comma-separated subset of the gateway tools the token may call (default: all six)"),
+                  Flag.optional,
+                ),
+                format: Flag.Literals("format", ["default", "json"]).pipe(
+                  Flag.withDescription("Output format"),
+                  Flag.withDefault("default"),
+                ),
+              },
+            }),
+            Spec.make("list", {
+              description: "List this repository's run-scoped tokens: scope, expiry, and whether each is live, expired or ended",
+              params: {
+                format: Flag.Literals("format", ["default", "json"]).pipe(
+                  Flag.withDescription("Output format"),
+                  Flag.withDefault("default"),
+                ),
+              },
+            }),
+            Spec.make("end", {
+              description: "End a run-scoped token now (run end or revocation); it is dead from this moment even inside its TTL",
+              params: {
+                id: Argument.String("id").pipe(Argument.withDescription("Token id, from grist mcp token list")),
+                format: Flag.Literals("format", ["default", "json"]).pipe(
+                  Flag.withDescription("Output format"),
+                  Flag.withDefault("default"),
+                ),
+              },
+            }),
+          ],
         }),
         Spec.make("skills", {
           description:

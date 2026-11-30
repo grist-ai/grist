@@ -1,5 +1,7 @@
 import type { McpSkill, McpSkillSummary } from "./mcp-skills.js"
 import { parseSkillResourceUri } from "./mcp-skills.js"
+import type { McpToolProvider } from "./mcp-tools.js"
+import type { McpCaller } from "./mcp-tokens.js"
 
 /**
  * The smallest spec-faithful MCP server for the local skills
@@ -13,6 +15,15 @@ import { parseSkillResourceUri } from "./mcp-skills.js"
  * resources/read, prompts/list, prompts/get. This core implements
  * exactly those, nothing else: no tools, no subscriptions, no
  * legacy SSE transport, no proprietary extensions.
+ *
+ * S-MCPG2 adds the tools surface (tools/list, tools/call) behind an
+ * optional tool provider, in the same minimal style, and threads a
+ * caller through every request: the machine owner's own session
+ * (no token) or a run-scoped token's scope (mcp-tokens.ts). A token
+ * caller's world is narrowed here, in the core, whatever provider
+ * sits behind it: skills listings are filtered to the token's
+ * container, reads outside it answer not-found, and the tool
+ * provider receives the caller on every call and enforces the rest.
  *
  * Transports (D-MCPG6): stdio (newline-delimited JSON-RPC) and
  * streamable HTTP (stateless POST), both below. The core itself is
@@ -48,6 +59,7 @@ const INVALID_REQUEST = -32600
 const METHOD_NOT_FOUND = -32601
 const INVALID_PARAMS = -32602
 const RESOURCE_NOT_FOUND = -32002
+const UNAUTHORIZED = -32001
 
 function result(id: JsonRpcId, value: unknown): JsonRpcResponse {
   return { jsonrpc: "2.0", id, result: value }
@@ -89,9 +101,28 @@ function promptNames(skills: McpSkillSummary[]): Map<McpSkillSummary, string> {
 
 export function createMcpServer(
   provider: McpSkillProvider,
-  options?: { serverVersion?: string },
-): { handleMessage: (message: unknown) => Promise<JsonRpcResponse | undefined> } {
-  async function handleMessage(message: unknown): Promise<JsonRpcResponse | undefined> {
+  options?: {
+    serverVersion?: string
+    /** The Grist tools surface (S-MCPG2). Absent, the server is the S-MCPG1 skills-only endpoint. */
+    tools?: McpToolProvider
+    /**
+     * The caller every message belongs to, or a resolver consulted
+     * per message (a token can expire mid-session; the resolver
+     * re-verifies, so an expired token's next call is refused).
+     * Defaults to the local owner. `handleMessage`'s second argument
+     * overrides per message (the HTTP transport authenticates per
+     * request).
+     */
+    caller?: McpCaller | (() => McpCaller)
+  },
+): { handleMessage: (message: unknown, callerOverride?: McpCaller) => Promise<JsonRpcResponse | undefined> } {
+  function resolveCaller(override?: McpCaller): McpCaller {
+    if (override) return override
+    if (typeof options?.caller === "function") return options.caller()
+    return options?.caller ?? { kind: "local" }
+  }
+
+  async function handleMessage(message: unknown, callerOverride?: McpCaller): Promise<JsonRpcResponse | undefined> {
     if (Array.isArray(message)) {
       // JSON-RPC batching was removed from MCP in 2025-06-18.
       return failure(null, INVALID_REQUEST, "batching is not supported")
@@ -104,6 +135,20 @@ export function createMcpServer(
     if (isNotification) return undefined
 
     const params = isRecord(message.params) ? message.params : {}
+    const caller = resolveCaller(callerOverride)
+    // A token caller sees only its own container's skills, listing
+    // included: a restricted skill's existence is not leaked, the
+    // same rule the skills catalog applies to the local owner.
+    const visibleSkills = async () => {
+      const skills = await provider.listSkills()
+      return caller.kind === "token" ? skills.filter((skill) => skill.container === caller.scope.container) : skills
+    }
+    const readVisibleSkill = async (ref: { container: string; name: string }) => {
+      if (caller.kind === "token" && ref.container !== caller.scope.container) return undefined
+      const skill = await provider.readSkill(ref)
+      if (caller.kind === "token" && skill && skill.container !== caller.scope.container) return undefined
+      return skill
+    }
     switch (message.method) {
       case "initialize": {
         const requested = typeof params.protocolVersion === "string" ? params.protocolVersion : undefined
@@ -113,14 +158,14 @@ export function createMcpServer(
             : MCP_PROTOCOL_VERSION
         return result(id, {
           protocolVersion,
-          capabilities: { resources: {}, prompts: {} },
+          capabilities: { resources: {}, prompts: {}, ...(options?.tools ? { tools: {} } : {}) },
           serverInfo: { name: "grist", version: options?.serverVersion ?? "0.0.0" },
         })
       }
       case "ping":
         return result(id, {})
       case "resources/list": {
-        const skills = await provider.listSkills()
+        const skills = await visibleSkills()
         return result(id, {
           resources: skills.map((skill) => ({
             uri: skill.uri,
@@ -134,7 +179,7 @@ export function createMcpServer(
       case "resources/read": {
         const uri = typeof params.uri === "string" ? params.uri : ""
         const ref = parseSkillResourceUri(uri)
-        const skill = ref ? await provider.readSkill(ref) : undefined
+        const skill = ref ? await readVisibleSkill(ref) : undefined
         if (!skill) return failure(id, RESOURCE_NOT_FOUND, `resource not found: ${uri}`)
         return result(id, {
           contents: [
@@ -148,7 +193,7 @@ export function createMcpServer(
         })
       }
       case "prompts/list": {
-        const skills = await provider.listSkills()
+        const skills = await visibleSkills()
         const names = promptNames(skills)
         return result(id, {
           prompts: skills.map((skill) => ({
@@ -160,16 +205,31 @@ export function createMcpServer(
       }
       case "prompts/get": {
         const name = typeof params.name === "string" ? params.name : ""
-        const skills = await provider.listSkills()
+        const skills = await visibleSkills()
         const names = promptNames(skills)
         const summary = skills.find((skill) => names.get(skill) === name)
-        const skill = summary ? await provider.readSkill(summary) : undefined
+        const skill = summary ? await readVisibleSkill(summary) : undefined
         if (!skill) return failure(id, INVALID_PARAMS, `unknown prompt: ${name}`)
         return result(id, {
           description: skill.description,
           messages: [{ role: "user", content: { type: "text", text: skill.body } }],
           _meta: { ...skillMeta(skill), "grist/files": skill.files },
         })
+      }
+      case "tools/list": {
+        if (!options?.tools) return failure(id, METHOD_NOT_FOUND, `method not found: ${message.method}`)
+        return result(id, {
+          tools: options.tools
+            .listTools(caller)
+            .map((tool) => ({ name: tool.name, description: tool.description, inputSchema: tool.inputSchema })),
+        })
+      }
+      case "tools/call": {
+        if (!options?.tools) return failure(id, METHOD_NOT_FOUND, `method not found: ${message.method}`)
+        const name = typeof params.name === "string" ? params.name : ""
+        if (!name) return failure(id, INVALID_PARAMS, "tools/call requires a tool name")
+        const args = isRecord(params.arguments) ? params.arguments : {}
+        return result(id, await options.tools.callTool(caller, name, args))
       }
       default:
         return failure(id, METHOD_NOT_FOUND, `method not found: ${message.method}`)
@@ -225,8 +285,20 @@ export function createMcpStdioSession(
  * with no body. GET and DELETE are refused: this endpoint keeps no
  * sessions and offers no server-initiated stream in v1. Loopback
  * binding is the CLI's job; this handler assumes it.
+ *
+ * Authentication is the host's hook, consulted per request: it
+ * returns the caller the request authenticates as (the local owner
+ * when no credential is presented, a token's scope when a run token
+ * is), or a refusal. A refused caller gets a 401 before any method
+ * runs: a dead token is dead for the whole endpoint, initialize
+ * included. No hook, no per-request caller: the server's own caller
+ * (its default, the local owner) stands.
  */
-export async function handleMcpHttpRequest(server: McpServerCore, request: Request): Promise<Response> {
+export async function handleMcpHttpRequest(
+  server: McpServerCore,
+  request: Request,
+  options?: { authenticate?: (request: Request) => McpCaller | undefined | Promise<McpCaller | undefined> },
+): Promise<Response> {
   const jsonHeaders = { "Content-Type": "application/json" }
   if (request.method !== "POST") {
     return new Response(JSON.stringify(failure(null, INVALID_REQUEST, "method not allowed: POST only")), {
@@ -250,7 +322,16 @@ export async function handleMcpHttpRequest(server: McpServerCore, request: Reque
       headers: jsonHeaders,
     })
   }
-  const response = await server.handleMessage(parsed)
+  const caller = options?.authenticate ? await options.authenticate(request) : undefined
+  if (caller?.kind === "refused") {
+    const id =
+      isRecord(parsed) && (typeof parsed.id === "string" || typeof parsed.id === "number") ? parsed.id : null
+    return new Response(JSON.stringify(failure(id, UNAUTHORIZED, caller.reason)), {
+      status: 401,
+      headers: jsonHeaders,
+    })
+  }
+  const response = await server.handleMessage(parsed, caller)
   if (!response) return new Response(null, { status: 202 })
   return new Response(JSON.stringify(response), { status: 200, headers: jsonHeaders })
 }

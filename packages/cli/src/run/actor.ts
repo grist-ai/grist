@@ -19,9 +19,11 @@ import {
   failedApproachesFromRecords,
   gateDisplayLine,
   listAttested,
+  endRunToken,
   loadActorPolicy,
   loadTeamSyncState,
   mergeRecallHits,
+  mintRunToken,
   meteredSpendFromOutcomes,
   parseAgentAdapter,
   parseObjectFrontmatter,
@@ -120,6 +122,17 @@ import { errorMessage } from "../util/error"
  * every surface funnels through here, the refusal is total across
  * Grist clients; it is governance plus audit, not a sandbox
  * against the machine's owner.
+ *
+ * S-MCPG2 — run-scoped token: at run start the spine mints the
+ * run's MCP token (scoped to this container, conversation and
+ * session, attributed to the actor) and ends it when the actor's
+ * process finishes, so the token's live window is exactly the run.
+ * Mint and end are written to the MCP audit trail against the run,
+ * and the token's id (never its value) rides in session metadata
+ * (`mcp_token_id`) and the JSON result. The token is the credential
+ * a broker hands the run's own MCP configuration; wiring it into a
+ * given driver's MCP config belongs to that driver's setup, not to
+ * this spine.
  */
 
 export type ActorRunInput = {
@@ -281,6 +294,13 @@ export async function runExternalActor(input: ActorRunInput): Promise<void> {
     packet,
   })
 
+  // S-MCPG2: the run's MCP token, minted at run start and scoped to
+  // this run. It is live for exactly the actor's working window and
+  // is ended below as soon as the actor's process finishes.
+  const mcpToken = mintRunToken(directory, {
+    scope: { container, conversationID, sessionID, actor: resolved.name },
+  })
+
   // Gate v2 (§7): an Auto or pinned pick is shown before the run
   // starts in attended use. An explicit --actor pick was the user's
   // own keystroke; it needs no announcement and gets none.
@@ -300,6 +320,10 @@ export async function runExternalActor(input: ActorRunInput): Promise<void> {
     ...(invocation.instructions ? { instructions: invocation.instructions } : {}),
   }).finally(() => process.off("SIGINT", onInterrupt))
   const ended = Date.now()
+
+  // The actor's process has finished: the run token's window closes
+  // here, before Grist's own bookkeeping (grading, recording) runs.
+  endRunToken(directory, mcpToken.record.id)
 
   if (outcome.status === "unavailable") {
     return fail(input, `Actor not available: ${outcome.error ?? "the driver CLI could not be started"}`)
@@ -342,6 +366,7 @@ export async function runExternalActor(input: ActorRunInput): Promise<void> {
     ended,
     grade,
     handoff: { rendering: invocation.rendering, packet: packetPath },
+    mcpTokenID: mcpToken.record.id,
     ...(input.gate ? { gate: input.gate } : {}),
   })
   if (!recorded) return
@@ -361,6 +386,7 @@ export async function runExternalActor(input: ActorRunInput): Promise<void> {
           ? { gate: { source: input.gate.source, chosen: resolved.name, reason: input.gate.reason } }
           : {}),
         handoff: { rendering: invocation.rendering, packet: packetPath },
+        mcp_token_id: mcpToken.record.id,
         text: outcome.text,
         ...(outcome.externalSessionID ? { externalSessionID: outcome.externalSessionID } : {}),
         ...(outcome.costUSD !== undefined ? { costUSD: outcome.costUSD } : {}),
@@ -541,6 +567,7 @@ async function recordSession(
     ended: number
     grade: OutcomeGrade
     handoff: { rendering: string; packet: string }
+    mcpTokenID: string
     gate?: { source: GateDecisionSource; reason: string }
   },
 ): Promise<string | undefined> {
@@ -560,6 +587,7 @@ async function recordSession(
         handoff_rendering: args.handoff.rendering,
         handoff_packet: args.handoff.packet,
         outcome_grade: args.grade,
+        mcp_token_id: args.mcpTokenID,
         ...(args.gate ? { gate_source: args.gate.source, gate_reason: args.gate.reason } : {}),
         ...(outcome.externalSessionID ? { actor_session: outcome.externalSessionID } : {}),
       },
