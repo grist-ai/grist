@@ -137,6 +137,11 @@ section:first-of-type { border-top: none; }
   -webkit-mask-image: linear-gradient(180deg, black 55%, transparent 98%);
   mask-image: linear-gradient(180deg, black 55%, transparent 98%);
 }
+.halftone {
+  position: absolute; inset: 0; pointer-events: none;
+  background: url("assets/hero-temple.png") center 18% / cover no-repeat;
+  opacity: .55;
+}
 .gf-cell {
   position: absolute; width: 97px; height: 97px; overflow: hidden;
   border: 1px solid var(--line-strong); background-color: #14100c; opacity: .8;
