@@ -38,45 +38,149 @@
 <main>
 <div class="wrap">
 <section class="hero">
-  <p class="kicker">[ coding-agent harness ]</p>
-  <h1>It never retries a <span class="hl">failed approach.</span></h1>
-  <p class="lede">Grist is a complete coding-agent harness with verified memory. Every fix proven by passing tests is stored and recalled &mdash; by your agent, and by your whole team&rsquo;s &mdash; so the same dead end is never explored twice. A confidence gate still routes each task to the cheapest capable rung, and inference bills to your own provider key.</p>
+  <div class="grid-field" aria-hidden="true">
+    <span class="gf-cell gf-plus" style="left:4%;top:120px"></span>
+    <span class="gf-cell gf-lines" style="right:3%;top:216px"></span>
+    <span class="gf-cell gf-weave" style="left:1%;top:336px"></span>
+    <span class="sparkle" style="left:10%;top:58px"><svg viewBox="0 0 20 20"><path d="M10 0C10.9 6.2 13.8 9.1 20 10 13.8 10.9 10.9 13.8 10 20 9.1 13.8 6.2 10.9 0 10 6.2 9.1 9.1 6.2 10 0Z"/></svg></span>
+    <span class="sparkle" style="right:10%;top:58px"><svg viewBox="0 0 20 20"><path d="M10 0C10.9 6.2 13.8 9.1 20 10 13.8 10.9 10.9 13.8 10 20 9.1 13.8 6.2 10.9 0 10 6.2 9.1 9.1 6.2 10 0Z"/></svg></span>
+  </div>
+  <a class="beta-pill" href="/docs"><span class="beta-tag"><i></i>new</span>Team memory is now in open beta<svg class="chev" viewBox="0 0 16 16" aria-hidden="true"><path d="M6 3.5 10.5 8 6 12.5" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round"/></svg></a>
+  <h1>Prove a fix once.<br>Never debug it <span class="hl">twice.</span></h1>
+  <p class="lede">A coding-agent harness that remembers only test-proven fixes for your whole team, and runs each task on the cheapest capable model, at 0% markup.</p>
   <div class="hero-ctas">
-    <span class="install"><span><span class="dollar">$</span> npm install -g grist-ai</span><button class="copy-btn" data-copy="npm install -g grist-ai">copy</button></span>
-    <a class="btn" href="/login">Sign in with Google</a>
+    <a class="btn" href="/login"><svg class="g-logo" viewBox="0 0 18 18" aria-hidden="true"><path fill="#4285F4" d="M17.64 9.2c0-.64-.06-1.25-.16-1.84H9v3.48h4.84a4.14 4.14 0 0 1-1.8 2.72v2.26h2.92c1.7-1.57 2.68-3.88 2.68-6.62z"/><path fill="#34A853" d="M9 18c2.43 0 4.47-.8 5.96-2.18l-2.92-2.26c-.8.54-1.84.86-3.04.86-2.34 0-4.32-1.58-5.03-3.7H.96v2.33A9 9 0 0 0 9 18z"/><path fill="#FBBC05" d="M3.97 10.72A5.4 5.4 0 0 1 3.68 9c0-.6.1-1.18.29-1.72V4.95H.96A9 9 0 0 0 0 9c0 1.45.35 2.83.96 4.05l3.01-2.33z"/><path fill="#EA4335" d="M9 3.58c1.32 0 2.5.45 3.44 1.35l2.58-2.58A9 9 0 0 0 .96 4.95l3.01 2.33C4.68 5.16 6.66 3.58 9 3.58z"/></svg>Sign in with Google</a>
     <a class="btn ghost" href="/download/grist-desktop-mac-arm64.dmg"><svg class="apple" viewBox="0 0 24 24" aria-hidden="true"><path fill="currentColor" d="M18.71 19.5c-.83 1.24-1.71 2.45-3.05 2.47-1.34.03-1.77-.79-3.29-.79-1.53 0-2 .77-3.27.82-1.31.05-2.3-1.32-3.14-2.53C4.25 17 2.94 12.45 4.7 9.39c.87-1.52 2.43-2.48 4.12-2.51 1.28-.02 2.5.87 3.29.87.78 0 2.26-1.07 3.81-.91.65.03 2.47.26 3.64 1.98-.09.06-2.17 1.28-2.15 3.81.03 3.02 2.65 4.03 2.68 4.04-.03.07-.42 1.44-1.38 2.83M13 3.5c.73-.83 1.94-1.46 2.94-1.5.13 1.17-.34 2.35-1.04 3.19-.69.85-1.83 1.51-2.95 1.42-.15-1.15.41-2.35 1.05-3.11z"/></svg>Download for macOS</a>
   </div>
-  <div class="flow-card reveal">
-    <svg class="flow" viewBox="0 0 1040 132" role="img" aria-label="How a prompt becomes a diff: you prompt, memory recalls verified fixes, the Jev gate routes, specialists execute, and a proven diff is remembered">
-      <path class="wire" d="M192 66 H232 M404 66 H444 M616 66 H656 M828 66 H868"/>
-      <g>
-        <rect class="node" x="20" y="38" width="172" height="56" rx="10"/>
-        <text class="lbl" x="40" y="64">You prompt</text>
-        <text class="sub" x="40" y="82">CLI &middot; TUI &middot; desktop</text>
-      </g>
-      <g>
-        <rect class="node-accent" x="232" y="38" width="172" height="56" rx="10"/>
-        <text class="lbl" x="252" y="64">Memory recalls</text>
-        <text class="sub" x="252" y="82">verified fixes &middot; briefed</text>
-      </g>
-      <g>
-        <rect class="node" x="444" y="38" width="172" height="56" rx="10"/>
-        <text class="lbl" x="464" y="64">Jev gate routes</text>
-        <text class="sub" x="464" y="82">confidence &rarr; rung</text>
-      </g>
-      <g>
-        <rect class="node" x="656" y="38" width="172" height="56" rx="10"/>
-        <text class="lbl" x="676" y="64">Specialists run</text>
-        <text class="sub" x="676" y="82">in your tree</text>
-      </g>
-      <g>
-        <rect class="node" x="868" y="38" width="152" height="56" rx="10"/>
-        <text class="lbl" x="888" y="64">Diff lands</text>
-        <text class="sub" x="888" y="82">proven &rarr; remembered</text>
-      </g>
-      <circle class="pulse" r="5" style="offset-path: path('M 106 66 H 934')"/>
-    </svg>
-    <p class="flow-cap">one request, five moves &mdash; what passes is remembered, what failed is never retried</p>
+  <div class="hero-install">
+    <span class="install"><span><span class="dollar">$</span> npm install -g grist-ai</span><button class="copy-btn" data-copy="npm install -g grist-ai">copy</button></span>
+  </div>
+  <div class="board reveal">
+    <div class="board-smoke" aria-hidden="true"></div>
+    <div class="plates">
+      <article class="plate" style="--tone:#b3a1e8">
+        <div class="plate-in">
+          <header class="plate-head">
+            <span class="plate-id"><span class="plate-num">01</span>team memory</span>
+            <span class="plate-meta">3 recalled</span>
+          </header>
+          <div class="plate-body">
+            <div class="team-row">
+              <span class="avatars" aria-hidden="true"><span class="avatar" style="--av:#4a3f66">AK</span><span class="avatar" style="--av:#66452f">MR</span><span class="avatar" style="--av:#2f4a66">JS</span></span>
+              <p><strong>A teammate&rsquo;s proven fix,</strong> in your next run</p>
+            </div>
+            <ul class="mem-list">
+              <li class="mem">
+                <span class="mem-bar" aria-hidden="true"></span>
+                <span class="mem-main">
+                  <span class="mem-fix">retry w/ backoff</span>
+                  <span class="mem-from">from AK <span class="ticks" role="img" aria-label="6 tests passed"><i></i><i></i><i></i><i></i><i></i><i></i></span></span>
+                </span>
+                <span class="mem-check" aria-hidden="true"><svg viewBox="0 0 16 16"><path d="M3 8.5l3 3 7-7" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"/></svg></span>
+              </li>
+              <li class="mem dead">
+                <span class="mem-main">
+                  <span class="mem-fix">hand-edit client</span>
+                  <span class="mem-from">JS &middot; 3/14 failed</span>
+                </span>
+                <span class="skip">skipped</span>
+              </li>
+            </ul>
+          </div>
+        </div>
+      </article>
+      <div class="wire" aria-hidden="true"><span class="wire-comet"></span></div>
+      <article class="plate" style="--tone:#7fc97f">
+        <div class="plate-in">
+          <header class="plate-head">
+            <span class="plate-id"><span class="plate-num">02</span>grist run</span>
+            <span class="plate-meta"><i class="live-dot"></i>live &middot; 0:52</span>
+          </header>
+          <div class="plate-body">
+            <div class="run-card" data-runcard>
+              <div class="run-tabs" role="group" aria-label="Run steps">
+                <button type="button" class="run-tab is-on" data-step="0"><i style="background:#b3a1e8"></i>Recall</button>
+                <button type="button" class="run-tab" data-step="1"><i style="background:#ff7d47"></i>Route</button>
+                <button type="button" class="run-tab" data-step="2"><i style="background:#7fc97f"></i>Verify</button>
+                <button type="button" class="run-tab" data-step="3"><i style="background:#7db3e8"></i>Land</button>
+              </div>
+              <div class="run-stage">
+                <div class="run-pane is-on">
+                  <p class="run-value">3</p>
+                  <p class="run-delta" style="color:#b3a1e8">&#8599; 1 dead end skipped</p>
+                  <p class="run-cap">verified fixes recalled before your agent writes a line</p>
+                </div>
+                <div class="run-pane">
+                  <p class="run-value">Rung 2</p>
+                  <p class="run-delta" style="color:#ff7d47">&#8599; of 4</p>
+                  <p class="run-cap">the Jev gate picks the cheapest rung that can do the task</p>
+                </div>
+                <div class="run-pane">
+                  <p class="run-value">14/14</p>
+                  <p class="run-delta" style="color:#7fc97f">&#8599; tests passed</p>
+                  <p class="run-cap">run in a sandbox, inside your own tree</p>
+                </div>
+                <div class="run-pane">
+                  <p class="run-value">+18 &minus;6</p>
+                  <p class="run-delta" style="color:#7db3e8">&#8599; auth/session.ts</p>
+                  <p class="run-cap">proven, so the fix is stored to team memory</p>
+                </div>
+              </div>
+              <div class="run-progress" aria-hidden="true"><span class="is-on" style="--pc:#b3a1e8"></span><span style="--pc:#ff7d47"></span><span style="--pc:#7fc97f"></span><span style="--pc:#7db3e8"></span></div>
+            </div>
+          </div>
+        </div>
+      </article>
+      <div class="wire" aria-hidden="true"><span class="wire-comet" style="animation-delay:2.6s"></span></div>
+      <article class="plate" style="--tone:#7db3e8">
+        <div class="plate-in">
+          <header class="plate-head">
+            <span class="plate-id"><span class="plate-num">03</span>output</span>
+            <span class="plate-meta">ready to merge</span>
+          </header>
+          <div class="plate-body">
+            <div class="diff">
+              <p class="diff-head"><span class="diff-file">auth/session.ts</span><span class="diff-stat"><b class="add">+18</b> <b class="del">&minus;6</b></span></p>
+              <div class="diff-lines">
+                <p class="dl del"><span class="ln">41</span><span class="sg">&minus;</span><code>if (expired) return;</code></p>
+                <p class="dl add"><span class="ln">41</span><span class="sg">+</span><code>if (ttl(s) &lt; 60)</code></p>
+                <p class="dl add"><span class="ln">42</span><span class="sg">+</span><code>  s = await refresh(s);</code></p>
+                <p class="dl add"><span class="ln">43</span><span class="sg">+</span><code>return backoff(load);</code></p>
+              </div>
+            </div>
+            <p class="markup"><span class="markup-num">0<em>%</em> markup</span><span class="markup-tag">BYOK</span></p>
+            <div class="landed">
+              <p class="landed-in"><span class="land-left"><i class="land-dot"></i>Diff lands</span><span class="land-check"><svg viewBox="0 0 16 16" aria-hidden="true"><path d="M3 8.5l3 3 7-7" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"/></svg></span></p>
+            </div>
+          </div>
+        </div>
+      </article>
+    </div>
+    <div class="board-status">
+      <p class="bs-steps"><span class="spin" aria-hidden="true"></span><span class="sr-only">Run steps:</span><span>Recall</span><span>Route</span><span>Verify</span><b>Land</b></p>
+      <p class="bs-cost">rung <b class="route">2/4</b> &middot; 14/14 tests &middot; <b>$0.004</b> at cost</p>
+    </div>
+  </div>
+</section>
+<section id="app">
+  <div class="sec-head reveal">
+    <p class="kicker">[ the desktop app ]</p>
+    <h2>One window for every run.</h2>
+    <p class="lede">The desktop app keeps your conversations, your verified memory, and your code map in one window, on the same local server as the CLI and the TUI.</p>
+  </div>
+  <figure class="shot reveal">
+    <img src="/assets/app-home.png" alt="The Grist desktop app home screen: conversations grouped by day, one of them marked Verified" width="2560" height="1600" loading="lazy">
+    <figcaption><b>Home</b><span>Conversations grouped by day. Verified work is marked where it lands.</span></figcaption>
+  </figure>
+  <div class="shot-row">
+    <figure class="shot reveal">
+      <img src="/assets/app-session.png" alt="A run in the desktop app: the agent explains the fix and shows the diff, and the run is graded Verified in the header" width="2560" height="1600" loading="lazy">
+      <figcaption><b>A run, graded</b><span>The reasoning, the tools, and the diff, with the grade in the header: Verified.</span></figcaption>
+    </figure>
+    <figure class="shot reveal">
+      <img src="/assets/app-codemap.png" alt="The code map in the desktop app: the repository's most connected landmarks, ranked by connections" width="2560" height="1600" loading="lazy">
+      <figcaption><b>Code map</b><span>The landmarks everything else connects through, so the agent navigates by structure.</span></figcaption>
+    </figure>
   </div>
 </section>
 </div>

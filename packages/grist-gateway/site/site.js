@@ -43,3 +43,37 @@ if (starEls.length) {
     })
     .catch(() => {})
 }
+
+// Hero board: the run card cycles its steps (Recall, Route, Verify, Land)
+// until the visitor picks one. It only runs while on screen, and never
+// auto-cycles for reduced-motion visitors.
+document.querySelectorAll("[data-runcard]").forEach((card) => {
+  const tabs = [...card.querySelectorAll(".run-tab")]
+  const panes = [...card.querySelectorAll(".run-pane")]
+  const bars = [...card.querySelectorAll(".run-progress span")]
+  let current = 0
+  let paused = false
+  const show = (i) => {
+    current = i
+    tabs.forEach((t, j) => t.classList.toggle("is-on", j === i))
+    panes.forEach((p, j) => p.classList.toggle("is-on", j === i))
+    bars.forEach((b, j) => b.classList.toggle("is-on", j === i))
+  }
+  tabs.forEach((tab, i) =>
+    tab.addEventListener("click", () => {
+      paused = true
+      show(i)
+    }),
+  )
+  if (window.matchMedia("(prefers-reduced-motion: reduce)").matches) return
+  let timer
+  const run = (on) => {
+    clearInterval(timer)
+    if (on && !paused) timer = setInterval(() => show((current + 1) % tabs.length), 2600)
+  }
+  if ("IntersectionObserver" in window) {
+    new IntersectionObserver((entries) => entries.forEach((e) => run(e.isIntersecting)), { threshold: 0.2 }).observe(card)
+  } else {
+    run(true)
+  }
+})
