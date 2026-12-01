@@ -309,6 +309,26 @@ describe("handoff instructions (UNI spec §5.3)", () => {
     // for workspace write access or the actor can never apply a change.
     expect(args).toContain("workspace-write")
   })
+
+  test("runCodexActor does not leave the child's stdin open", async () => {
+    // A CLI that drains stdin before working (the real codex exec reads
+    // a piped stdin to EOF) hangs forever if the driver spawns it with
+    // the default piped stdin and never closes it. The stub drains
+    // stdin first; the run only completes if stdin reaches EOF.
+    const dir = stubDir({
+      "codex-stdin": [
+        "#!/bin/sh",
+        "cat > /dev/null",
+        `printf '%s\\n' '{"type":"thread.started","thread_id":"t-stdin"}' '{"type":"item.completed","item":{"type":"agent_message","text":"ok"}}' '{"type":"turn.completed","usage":{"input_tokens":1,"output_tokens":1}}'`,
+      ].join("\n"),
+    })
+    const run = await runCodexActor({
+      adapter: { tier: "local_cli", driver: "codex", cost_class: "subscription_sunk", capabilities: ["code.edit"], command: path.join(dir, "codex-stdin") },
+      prompt: "the ask",
+      directory: dir,
+    })
+    expect(run.status).toBe("succeeded")
+  })
 })
 
 describe("parseCodexEvents", () => {

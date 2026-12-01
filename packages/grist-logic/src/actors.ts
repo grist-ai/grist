@@ -328,6 +328,11 @@ function spawnActorProcess(input: {
   return new Promise<ActorProcessOutcome>((resolve) => {
     const child = spawn(input.command, input.args, {
       cwd: input.directory,
+      // No stdin for actor CLIs: the driver never writes to it, and
+      // several CLIs (codex exec among them) read a piped stdin to EOF
+      // before starting work, so the default open pipe blocks the
+      // child forever. "ignore" hands it /dev/null instead.
+      stdio: ["ignore", "pipe", "pipe"],
       ...(input.env ? { env: { ...process.env, ...input.env } } : {}),
     })
     const stdoutChunks: Buffer[] = []
