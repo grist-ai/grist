@@ -161,11 +161,6 @@ section:first-of-type { border-top: none; }
   background-image: conic-gradient(rgba(69, 54, 38, .35) 25%, transparent 0 50%, rgba(69, 54, 38, .35) 0 75%, transparent 0);
   background-size: 8px 8px;
 }
-.sparkle {
-  position: absolute; width: 46px; height: 46px; display: grid; place-items: center;
-  border: 1px solid var(--line-strong); border-radius: 50%; background: var(--paper);
-}
-.sparkle svg { width: 18px; height: 18px; fill: var(--accent); }
 
 .beta-pill {
   display: inline-flex; align-items: center; gap: 10px;
@@ -394,7 +389,7 @@ section:first-of-type { border-top: none; }
   .run-tab { height: 40px; }
   .run-value { font-size: 32px; }
   .shot-row { grid-template-columns: 1fr; }
-  .gf-cell, .sparkle { display: none; }
+  .gf-cell { display: none; }
 }
 @media (prefers-reduced-motion: reduce) {
   .spin, .wire::before, .wire-comet, .beta-tag i, .live-dot, .land-dot { animation: none; }
@@ -623,8 +618,6 @@ footer { border-top: 1px solid var(--line); padding: 48px 0 56px; }
   .nav-links { gap: 10px; }
   .nav-links a:not(.btn) { display: none; }
   .nav-links a.star-chip { display: inline-flex; padding: 3px 9px; white-space: nowrap; }
-  /* Hero sparkle medallions crowd the floating nav and headline at this width. */
-  .sparkle { display: none; }
   .btn { padding: 9px 13px; font-size: 13.5px; white-space: nowrap; }
   .copy-btn { min-height: 40px; display: inline-flex; align-items: center; padding-left: 12px; padding-right: 12px; }
   .wordmark { height: 19px; }
