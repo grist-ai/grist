@@ -623,6 +623,8 @@ footer { border-top: 1px solid var(--line); padding: 48px 0 56px; }
   .nav-links { gap: 10px; }
   .nav-links a:not(.btn) { display: none; }
   .nav-links a.star-chip { display: inline-flex; padding: 3px 9px; white-space: nowrap; }
+  /* Hero sparkle medallions crowd the floating nav and headline at this width. */
+  .sparkle { display: none; }
   .btn { padding: 9px 13px; font-size: 13.5px; white-space: nowrap; }
   .copy-btn { min-height: 40px; display: inline-flex; align-items: center; padding-left: 12px; padding-right: 12px; }
   .wordmark { height: 19px; }
