@@ -62,7 +62,7 @@ describe("pending memory store", () => {
     expect(pending).toHaveLength(1)
     expect(pending[0]?.outcome).toBe("tests_passed")
     // The distillers' dedupe surfaces work against the pending set.
-    expect(await store.list()).toHaveLength(1)
+    expect(await store.list!()).toHaveLength(1)
     const hits = await store.recall({ query: "parser", container: "attempt-worktree" })
     expect(hits).toHaveLength(1)
     // Unverified outcomes are refused, exactly as in the real store.
