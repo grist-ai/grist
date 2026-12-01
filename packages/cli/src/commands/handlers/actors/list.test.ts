@@ -10,10 +10,14 @@ import {
 } from "@grist-ai/logic"
 import {
   actorRegistrationsJson,
+  appendBuiltinActorRegistrations,
+  BUILTIN_CONTAINER,
   collectActorRegistrations,
+  collectBuiltinActorRegistrations,
   collectMaterializedActorRegistrations,
   formatActorRegistrations,
   mergeActorRegistrations,
+  type ActorRegistration,
 } from "./shared"
 
 const ADAPTER: AgentAdapter = {
@@ -136,5 +140,41 @@ describe("actors list materialized mirror", () => {
     ])
     expect(merged).toHaveLength(1)
     expect(merged[0]?.adapter.cost_class).toBe("subscription_sunk")
+  })
+})
+
+describe("actors list built-ins", () => {
+  function stubBin(commands: string[]): string {
+    const dir = fs.mkdtempSync(path.join(os.tmpdir(), "grist-list-bin-"))
+    for (const command of commands) {
+      const file = path.join(dir, command)
+      fs.writeFileSync(file, "#!/bin/sh\necho stub 0.0.0\n")
+      fs.chmodSync(file, 0o755)
+    }
+    return dir
+  }
+
+  test("collects nothing when no actor CLI is on PATH", () => {
+    const empty = stubBin([])
+    expect(collectBuiltinActorRegistrations(empty)).toEqual([])
+    expect(appendBuiltinActorRegistrations([], empty)).toEqual([])
+  })
+
+  test("an installed CLI appears as a built-in registration", () => {
+    const bin = stubBin(["codex"])
+    expect(collectBuiltinActorRegistrations(bin)).toEqual([
+      {
+        name: "codex",
+        container: BUILTIN_CONTAINER,
+        adapter: { tier: "local_cli", driver: "codex", cost_class: "subscription_sunk", capabilities: ["code.edit"] },
+      },
+    ])
+  })
+
+  test("a registration shadows the built-in of the same name", () => {
+    const bin = stubBin(["codex"])
+    const registered: ActorRegistration[] = [{ name: "codex", container: "repo-x", adapter: ADAPTER }]
+    expect(appendBuiltinActorRegistrations(registered, bin)).toEqual(registered)
+    expect(appendBuiltinActorRegistrations([], bin).map((registration) => registration.name)).toEqual(["codex"])
   })
 })

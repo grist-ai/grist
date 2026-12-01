@@ -3,6 +3,7 @@ import path from "node:path"
 import {
   agentAdapterFromFrontmatter,
   containerForDirectory,
+  installedBuiltinActors,
   parseAgentAdapter,
   parseObjectFrontmatter,
   teamGlobalObjectsRoot,
@@ -122,6 +123,34 @@ export function collectMaterializedActorRegistrations(cwd: string): ActorRegistr
     }
   }
   return registrations
+}
+
+/** Container label for built-in actor registrations (not a team container: they exist on this machine only). */
+export const BUILTIN_CONTAINER = "built-in"
+
+/**
+ * Built-in actor registrations: the Tier 1 CLIs Grist drives with no
+ * registration at all, limited to the ones installed on this machine.
+ */
+export function collectBuiltinActorRegistrations(pathEnv?: string): ActorRegistration[] {
+  return installedBuiltinActors(pathEnv).map((actor) => ({
+    name: actor.name,
+    container: BUILTIN_CONTAINER,
+    adapter: actor.adapter,
+  }))
+}
+
+/**
+ * Append the built-ins a registration does not already cover. A
+ * registered actor shadows the built-in of the same name, so what is
+ * listed (and what the gate scores) is the registration, never both.
+ */
+export function appendBuiltinActorRegistrations(
+  registered: ActorRegistration[],
+  pathEnv?: string,
+): ActorRegistration[] {
+  const names = new Set(registered.map((registration) => registration.name))
+  return [...registered, ...collectBuiltinActorRegistrations(pathEnv).filter((builtin) => !names.has(builtin.name))]
 }
 
 /** Merge registration sources by chain; earlier sources win (the local journal outranks the pulled mirror). */

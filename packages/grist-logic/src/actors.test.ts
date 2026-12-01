@@ -6,7 +6,11 @@ import {
   ACTOR_CLIS,
   agentAdapterFromFrontmatter,
   agentAdapterValid,
+  BUILTIN_ACTORS,
+  builtinActorAdapter,
+  builtinActorCommand,
   detectActorClis,
+  installedBuiltinActors,
   parseAgentAdapter,
   parseClaudeResult,
   parseCodexEvents,
@@ -1252,5 +1256,53 @@ describe("agentAdapterFromFrontmatter", () => {
         adapter_capabilities: "[]",
       }),
     ).toBeUndefined()
+  })
+})
+
+describe("built-in actors", () => {
+  test("the Tier 1 CLIs resolve by name with valid adapters", () => {
+    expect(BUILTIN_ACTORS.map((actor) => actor.name)).toEqual([
+      "claude",
+      "codex",
+      "opencode",
+      "hermes",
+      "openclaw",
+      "cursor",
+      "grok",
+      "antigravity",
+    ])
+    for (const actor of BUILTIN_ACTORS) {
+      expect(parseAgentAdapter(actor.adapter)).toEqual(actor.adapter)
+      expect(actor.adapter.tier).toBe("local_cli")
+      expect(actor.adapter.capabilities).toEqual(["code.edit"])
+    }
+    expect(builtinActorAdapter("codex")).toEqual({
+      tier: "local_cli",
+      driver: "codex",
+      cost_class: "subscription_sunk",
+      capabilities: ["code.edit"],
+    })
+    expect(builtinActorAdapter("opencode")?.cost_class).toBe("metered_api")
+  })
+
+  test("driver names and CLI names alias to the same built-in", () => {
+    expect(builtinActorAdapter("claude_code")?.driver).toBe("claude_code")
+    expect(builtinActorAdapter("claude")?.driver).toBe("claude_code")
+    expect(builtinActorAdapter("grok_build")?.driver).toBe("grok_build")
+    expect(builtinActorAdapter("agy")?.driver).toBe("antigravity")
+    expect(builtinActorAdapter("devin")).toBeUndefined()
+    expect(builtinActorAdapter("")).toBeUndefined()
+  })
+
+  test("the built-in command is the executable its runner spawns", () => {
+    expect(builtinActorCommand("codex")).toBe("codex")
+    expect(builtinActorCommand("cursor")).toBe("cursor-agent")
+    expect(builtinActorCommand("antigravity")).toBe("agy")
+    expect(builtinActorCommand("devin")).toBeUndefined()
+  })
+
+  test("installed built-ins follow detection: an empty PATH installs none", () => {
+    const empty = fs.mkdtempSync(path.join(os.tmpdir(), "grist-builtin-empty-"))
+    expect(installedBuiltinActors(empty)).toEqual([])
   })
 })

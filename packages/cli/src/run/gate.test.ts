@@ -10,6 +10,13 @@ function tempDir(): string {
   return fs.mkdtempSync(path.join(os.tmpdir(), "grist-gate-test-"))
 }
 
+/**
+ * A PATH with no actor CLIs on it. Built-in actors resolve from the
+ * real machine's PATH, so gate tests pin an empty one to stay
+ * hermetic: registrations here come only from definition files.
+ */
+const NO_CLIS = fs.mkdtempSync(path.join(os.tmpdir(), "grist-gate-no-clis-"))
+
 function writeStub(dir: string, name: string): string {
   const file = path.join(dir, name)
   fs.writeFileSync(file, "#!/bin/sh\nexit 0\n")
@@ -48,7 +55,7 @@ describe("gateRegistrations", () => {
     const dir = tempDir()
     const stub = writeStub(dir, "fake-codex")
     writeDefinition(dir, "codex-actor", actorFile("codex", "subscription_sunk", stub))
-    const registrations = await gateRegistrations(dir)
+    const registrations = await gateRegistrations(dir, NO_CLIS)
     expect(registrations.map((registration) => registration.name)).toEqual(["codex-actor"])
   })
 })
@@ -79,15 +86,23 @@ describe("actorAvailability", () => {
 describe("evaluateGate", () => {
   test("no registrations: the gate does not engage and records nothing", async () => {
     const dir = tempDir()
-    expect(await evaluateGate({ directory: dir, message: "do a thing" })).toBeUndefined()
+    expect(await evaluateGate({ directory: dir, pathEnv: NO_CLIS, message: "do a thing" })).toBeUndefined()
     expect(listGateDecisions(dir)).toEqual([])
+  })
+
+  test("a built-in actor engages the gate with no registrations at all", async () => {
+    const dir = tempDir()
+    const bin = tempDir()
+    writeStub(bin, "codex")
+    const evaluation = await evaluateGate({ directory: dir, pathEnv: bin, message: "do a thing" })
+    expect(evaluation?.decision.chosen).toBe("codex")
   })
 
   test("one available subscription actor beats the native actor, and the decision is recorded", async () => {
     const dir = tempDir()
     const stub = writeStub(dir, "fake-codex")
     writeDefinition(dir, "codex-actor", actorFile("codex", "subscription_sunk", stub))
-    const evaluation = await evaluateGate({ directory: dir, message: "do a thing" })
+    const evaluation = await evaluateGate({ directory: dir, pathEnv: NO_CLIS, message: "do a thing" })
     expect(evaluation?.decision.chosen).toBe("codex-actor")
     expect(evaluation?.chosen?.name).toBe("codex-actor")
     const decisions = listGateDecisions(dir)
@@ -102,7 +117,7 @@ describe("evaluateGate", () => {
     const dir = tempDir()
     const stub = writeStub(dir, "fake-cursor-agent")
     writeDefinition(dir, "cursor-actor", actorFile("cursor", "subscription_sunk", stub))
-    const evaluation = await evaluateGate({ directory: dir, message: "do a thing" })
+    const evaluation = await evaluateGate({ directory: dir, pathEnv: NO_CLIS, message: "do a thing" })
     expect(evaluation?.decision.chosen).toBe("cursor-actor")
     expect(evaluation?.chosen?.name).toBe("cursor-actor")
   })
@@ -111,7 +126,7 @@ describe("evaluateGate", () => {
     const dir = tempDir()
     const stub = writeStub(dir, "mystery-agent")
     writeDefinition(dir, "mystery-actor", actorFile("acp", "subscription_sunk", stub))
-    const evaluation = await evaluateGate({ directory: dir, message: "do a thing" })
+    const evaluation = await evaluateGate({ directory: dir, pathEnv: NO_CLIS, message: "do a thing" })
     expect(evaluation?.decision.chosen).toBe("mystery-actor")
     expect(evaluation?.chosen?.name).toBe("mystery-actor")
   })
@@ -119,7 +134,7 @@ describe("evaluateGate", () => {
   test("an actor whose command is missing is never picked; the native actor wins with the exclusion recorded", async () => {
     const dir = tempDir()
     writeDefinition(dir, "ghost", actorFile("codex", "local_free", path.join(dir, "not-here")))
-    const evaluation = await evaluateGate({ directory: dir, message: "do a thing" })
+    const evaluation = await evaluateGate({ directory: dir, pathEnv: NO_CLIS, message: "do a thing" })
     expect(evaluation?.decision.chosen).toBe(NATIVE_ACTOR)
     const ghost = evaluation?.decision.candidates.find((candidate) => candidate.name === "ghost")
     expect(ghost?.eligible).toBe(false)
@@ -137,7 +152,7 @@ describe("evaluateGate", () => {
     const stub = writeStub(dir, "fake-codex")
     writeDefinition(dir, "codex-actor", actorFile("codex", "subscription_sunk", stub))
     writePolicy(dir, { version: 1, deny: ["codex-actor"] })
-    const evaluation = await evaluateGate({ directory: dir, message: "do a thing" })
+    const evaluation = await evaluateGate({ directory: dir, pathEnv: NO_CLIS, message: "do a thing" })
     expect(evaluation?.decision.chosen).toBe(NATIVE_ACTOR)
     const denied = evaluation?.decision.candidates.find((candidate) => candidate.name === "codex-actor")
     expect(denied?.eligible).toBe(false)
@@ -167,7 +182,7 @@ describe("evaluateGate", () => {
         cost_usd: "5",
       },
     })
-    const evaluation = await evaluateGate({ directory: dir, message: "do a thing" })
+    const evaluation = await evaluateGate({ directory: dir, pathEnv: NO_CLIS, message: "do a thing" })
     const metered = evaluation?.decision.candidates.find((candidate) => candidate.name === "metered-actor")
     expect(metered?.eligible).toBe(false)
     expect(metered?.excludedReason).toContain("caps metered spend")
@@ -186,7 +201,7 @@ describe("evaluateGate", () => {
       outcome: "tests_passed",
       metadata: { kind: "verified_change", actor: "reviewer", grade: "verified", signature: "a.ts|check" },
     })
-    const evaluation = await evaluateGate({ directory: dir, message: "review this", requiredCapabilities: ["code.review"] })
+    const evaluation = await evaluateGate({ directory: dir, pathEnv: NO_CLIS, message: "review this", requiredCapabilities: ["code.review"] })
     expect(evaluation?.decision.chosen).toBe("reviewer")
     expect(evaluation?.record.requiredCapabilities).toEqual(["code.review"])
   })
@@ -212,7 +227,7 @@ describe("evaluateGate", () => {
       outcome: "tests_passed",
       metadata: { kind: "verified_change", actor: "steady", grade: "verified", signature: "b.ts|check" },
     })
-    const evaluation = await evaluateGate({ directory: dir, message: "do a thing" })
+    const evaluation = await evaluateGate({ directory: dir, pathEnv: NO_CLIS, message: "do a thing" })
     expect(evaluation?.decision.chosen).toBe("steady")
     const sloppy = evaluation?.decision.candidates.find((candidate) => candidate.name === "sloppy")
     expect(sloppy?.verifiedNet).toBe(-2)

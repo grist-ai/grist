@@ -11,6 +11,42 @@ function tempDir(): string {
   return fs.mkdtempSync(path.join(os.tmpdir(), "grist-actor-test-"))
 }
 
+function stubBin(files: Record<string, string>): string {
+  const dir = tempDir()
+  for (const [name, body] of Object.entries(files)) {
+    const file = path.join(dir, name)
+    fs.writeFileSync(file, body)
+    fs.chmodSync(file, 0o755)
+  }
+  return dir
+}
+
+async function withPath<T>(pathValue: string, run: () => Promise<T>): Promise<T> {
+  const previous = process.env.PATH
+  process.env.PATH = pathValue
+  try {
+    return await run()
+  } finally {
+    if (previous === undefined) delete process.env.PATH
+    else process.env.PATH = previous
+  }
+}
+
+const CODEX_STUB = "#!/bin/sh\necho codex-cli 0.0.0\n"
+
+const CODEX_FILE = [
+  "---",
+  "description: Codex via subscription, registered by hand",
+  "mode: subagent",
+  "adapter_tier: local_cli",
+  "adapter_driver: codex",
+  `adapter_command: ${STUB}`,
+  "adapter_cost_class: subscription_sunk",
+  "adapter_capabilities: [code.edit, code.review]",
+  "---",
+  "You are Codex, registered.",
+].join("\n")
+
 function writeDefinition(dir: string, name: string, content: string, global = false) {
   const root = path.join(dir, ".grist", global ? "team-global" : "team", "agent_definition")
   fs.mkdirSync(root, { recursive: true })
@@ -53,6 +89,42 @@ describe("resolveActor", () => {
     writeDefinition(dir, "global-claude", ACTOR_FILE, true)
     const resolved = await resolveActor(dir, "global-claude")
     expect(resolved?.adapter.driver).toBe("claude_code")
+  })
+
+  test("a built-in actor resolves with no registration when its CLI is installed", async () => {
+    const dir = tempDir()
+    const bin = stubBin({ codex: CODEX_STUB })
+    const resolved = await withPath(bin, () => resolveActor(dir, "codex"))
+    expect(resolved?.adapter).toEqual({
+      tier: "local_cli",
+      driver: "codex",
+      cost_class: "subscription_sunk",
+      capabilities: ["code.edit"],
+    })
+    expect(resolved?.prompt).toBeUndefined()
+  })
+
+  test("a built-in actor does not resolve when its CLI is missing", async () => {
+    const dir = tempDir()
+    const bin = stubBin({})
+    expect(await withPath(bin, () => resolveActor(dir, "codex"))).toBeUndefined()
+  })
+
+  test("a registration shadows the built-in of the same name", async () => {
+    const dir = tempDir()
+    writeDefinition(dir, "codex", CODEX_FILE)
+    const bin = stubBin({ codex: CODEX_STUB })
+    const resolved = await withPath(bin, () => resolveActor(dir, "codex"))
+    expect(resolved?.adapter.command).toBe(STUB)
+    expect(resolved?.adapter.capabilities).toEqual(["code.edit", "code.review"])
+    expect(resolved?.prompt).toBe("You are Codex, registered.")
+  })
+
+  test("a native definition with a built-in's name is still not an actor", async () => {
+    const dir = tempDir()
+    writeDefinition(dir, "codex", ["---", "mode: subagent", "---", "Native prompt."].join("\n"))
+    const bin = stubBin({ codex: CODEX_STUB })
+    expect(await withPath(bin, () => resolveActor(dir, "codex"))).toBeUndefined()
   })
 })
 

@@ -23,6 +23,7 @@ import {
 } from "@grist-ai/logic"
 import { actorRunner } from "./actor"
 import {
+  appendBuiltinActorRegistrations,
   collectActorRegistrations,
   collectMaterializedActorRegistrations,
   mergeActorRegistrations,
@@ -99,12 +100,21 @@ export function actorAvailability(
   }
 }
 
-/** All registrations visible to the gate: the local journal's live heads plus the materialized mirror. */
-export async function gateRegistrations(directory: string): Promise<ActorRegistration[]> {
+/**
+ * All registrations visible to the gate: the local journal's live
+ * heads, the materialized mirror, and the built-in Tier 1 CLIs
+ * installed on this machine (which need no registration). Built-ins
+ * come last and only when installed, so a machine with no actor CLIs
+ * still leaves the gate disengaged, exactly as before they existed.
+ */
+export async function gateRegistrations(directory: string, pathEnv?: string): Promise<ActorRegistration[]> {
   const state = await loadTeamSyncState(directory).catch(() => undefined)
-  return mergeActorRegistrations(
-    state?.enabled ? collectActorRegistrations(state) : [],
-    collectMaterializedActorRegistrations(directory),
+  return appendBuiltinActorRegistrations(
+    mergeActorRegistrations(
+      state?.enabled ? collectActorRegistrations(state) : [],
+      collectMaterializedActorRegistrations(directory),
+    ),
+    pathEnv,
   )
 }
 
@@ -121,7 +131,7 @@ export async function evaluateGate(input: {
   conversationID?: string
   pathEnv?: string
 }): Promise<GateEvaluation | undefined> {
-  const registrations = await gateRegistrations(input.directory)
+  const registrations = await gateRegistrations(input.directory, input.pathEnv)
   if (registrations.length === 0) return undefined
   const container = containerForDirectory(input.directory)
 

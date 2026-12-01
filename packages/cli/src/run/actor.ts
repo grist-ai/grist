@@ -10,10 +10,13 @@ import {
   agentAdapterFromFrontmatter,
   assembleHandoffPacket,
   attestedContextFor,
+  builtinActorAdapter,
+  builtinActorCommand,
   captureActorOutcome,
   codeMapSnapshotStale,
   containerForDirectory,
   createMemoryStore,
+  detectActorClis,
   detectVerifyCommand,
   failedApproachesFromHits,
   failedApproachesFromRecords,
@@ -201,6 +204,13 @@ export async function runExternalActor(input: ActorRunInput): Promise<void> {
   if (!message) return fail(input, "You must provide a message")
   const resolved = await resolveActor(directory, input.actor)
   if (!resolved) {
+    const builtinCommand = builtinActorCommand(input.actor)
+    if (builtinCommand) {
+      return fail(
+        input,
+        `Actor ${input.actor} is built in, but the ${builtinCommand} CLI is not installed on this machine (see: grist actors detect)`,
+      )
+    }
     return fail(
       input,
       `Actor not registered: ${input.actor} (see: grist actors list) — publish an agent definition with an adapter block first: grist team-objects publish <file> --kind agent_definition`,
@@ -413,10 +423,12 @@ export async function runExternalActor(input: ActorRunInput): Promise<void> {
 }
 
 /**
- * Resolve a registered actor by definition name: the local journal's
- * queued definitions first (authored here, not yet pushed), then the
- * materialized mirror files in container-then-global precedence — the
- * same precedence the harness's own definition loaders use.
+ * Resolve an actor by name: the local journal's queued definitions
+ * first (authored here, not yet pushed), then the materialized mirror
+ * files in container-then-global precedence — the same precedence the
+ * harness's own definition loaders use — and finally the built-in
+ * Tier 1 defaults, when the name is a built-in and its CLI is
+ * installed on this machine.
  */
 export async function resolveActor(directory: string, name: string): Promise<ResolvedActor | undefined> {
   const state = await loadTeamSyncState(directory)
@@ -438,6 +450,15 @@ export async function resolveActor(directory: string, name: string): Promise<Res
     // native definition, not an actor — say so by falling through to
     // the not-registered error rather than running it natively.
     return undefined
+  }
+  // Built-in floor: the Tier 1 CLIs resolve by name with no
+  // registration at all, provided the CLI is installed on this
+  // machine. Reaching here means no definition file carries the
+  // name, so nothing registered is being shadowed.
+  const builtin = builtinActorAdapter(name)
+  if (builtin) {
+    const detection = detectActorClis().find((entry) => entry.driver === builtin.driver)
+    if (detection?.installed) return { name, adapter: builtin }
   }
   return undefined
 }

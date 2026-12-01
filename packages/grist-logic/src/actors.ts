@@ -178,6 +178,66 @@ export function detectActorClis(pathEnv?: string): ActorCliDetection[] {
   })
 }
 
+/**
+ * Built-in actor defaults (out of the box): the Tier 1 CLIs resolve
+ * by name with no registration at all, so `grist run --actor codex`
+ * works on any machine that has the CLI installed. A journal or
+ * materialized registration under the same name always wins over the
+ * built-in — the built-in is the floor, not an override — and team
+ * policy still governs built-ins exactly like registrations. Cost
+ * classes record how each CLI is normally paid for: the subscription
+ * CLIs are sunk, the bring-your-own-key harnesses are metered.
+ */
+export type BuiltinActor = { name: string; adapter: AgentAdapter }
+
+const BUILTIN_ACTOR_TABLE: readonly { name: string; driver: AdapterDriver; cost_class: AdapterCostClass }[] = [
+  { name: "claude", driver: "claude_code", cost_class: "subscription_sunk" },
+  { name: "codex", driver: "codex", cost_class: "subscription_sunk" },
+  { name: "opencode", driver: "opencode", cost_class: "metered_api" },
+  { name: "hermes", driver: "hermes", cost_class: "metered_api" },
+  { name: "openclaw", driver: "openclaw", cost_class: "metered_api" },
+  { name: "cursor", driver: "cursor", cost_class: "subscription_sunk" },
+  { name: "grok", driver: "grok_build", cost_class: "subscription_sunk" },
+  { name: "antigravity", driver: "antigravity", cost_class: "subscription_sunk" },
+]
+
+const BUILTIN_ACTOR_ALIASES: Readonly<Record<string, string>> = {
+  claude_code: "claude",
+  grok_build: "grok",
+  agy: "antigravity",
+}
+
+export const BUILTIN_ACTORS: readonly BuiltinActor[] = BUILTIN_ACTOR_TABLE.map((entry) => ({
+  name: entry.name,
+  adapter: {
+    tier: "local_cli",
+    driver: entry.driver,
+    cost_class: entry.cost_class,
+    capabilities: ["code.edit"],
+  },
+}))
+
+/** The built-in adapter for an actor name (aliases included), or undefined when the name is not a built-in. */
+export function builtinActorAdapter(name: string): AgentAdapter | undefined {
+  const canonical = BUILTIN_ACTOR_ALIASES[name] ?? name
+  return BUILTIN_ACTORS.find((actor) => actor.name === canonical)?.adapter
+}
+
+/** The executable a built-in actor needs on PATH, from the detection table. */
+export function builtinActorCommand(name: string): string | undefined {
+  const adapter = builtinActorAdapter(name)
+  if (!adapter) return undefined
+  return ACTOR_CLIS.find((entry) => entry.driver === adapter.driver)?.command
+}
+
+/** Built-in actors whose CLI is actually installed on this machine. */
+export function installedBuiltinActors(pathEnv?: string): BuiltinActor[] {
+  const detections = detectActorClis(pathEnv)
+  return BUILTIN_ACTORS.filter((actor) =>
+    detections.some((detection) => detection.driver === actor.adapter.driver && detection.installed),
+  )
+}
+
 export type ClaudeResult = {
   text: string
   externalSessionID?: string
