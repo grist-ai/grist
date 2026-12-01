@@ -380,6 +380,7 @@ section:first-of-type { border-top: none; }
   @keyframes wire-flow-v { to { background-position: 0 8px; } }
   .wire-comet { display: none; }
   .board-status { padding: 14px 16px; }
+  .run-tab { height: 40px; }
   .run-value { font-size: 32px; }
   .shot-row { grid-template-columns: 1fr; }
   .gf-cell, .sparkle { display: none; }
@@ -611,7 +612,8 @@ footer { border-top: 1px solid var(--line); padding: 48px 0 56px; }
   .nav-links { gap: 10px; }
   .nav-links a:not(.btn) { display: none; }
   .nav-links a.star-chip { display: inline-flex; padding: 3px 9px; white-space: nowrap; }
-  .btn { padding: 7px 13px; font-size: 13.5px; white-space: nowrap; }
+  .btn { padding: 9px 13px; font-size: 13.5px; white-space: nowrap; }
+  .copy-btn { min-height: 40px; display: inline-flex; align-items: center; padding-left: 12px; padding-right: 12px; }
   .wordmark { height: 19px; }
   section { padding: 64px 0; }
   .hero { padding: 52px 0 44px; }
@@ -629,6 +631,16 @@ footer { border-top: 1px solid var(--line); padding: 48px 0 56px; }
   .pager { flex-wrap: wrap; gap: 10px 16px; }
   .install { max-width: 100%; font-size: 13px; }
   .concept { padding: 22px; }
+}
+/* Small phones: the nav row (mark + star chip + two buttons) ends at
+   ~373px, so on screens narrower than the standard 390px phone it crowds
+   the right edge and then clips the Get started pill; below 388px the
+   star chip drops out, and the beta pill shrinks a step so it stays on
+   one line instead of wrapping. */
+@media (max-width: 388px) {
+  .nav-links a.star-chip { display: none; }
+  .beta-pill { font-size: 12.5px; gap: 8px; padding: 4px 12px 4px 4px; }
+  .beta-tag { font-size: 11px; padding: 2px 8px; }
 }
 @media (prefers-reduced-motion: reduce) {
   .reveal { opacity: 1; transform: none; transition: none; }
