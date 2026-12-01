@@ -22,6 +22,7 @@ import { Service } from "@opencode/client/effect/service"
 import {
   MAX_ATTEMPTS,
   detectVerifyCommand,
+  formatAttemptDiffstat,
   formatAttemptsSummary,
   gatewayAuthHeaders,
   loadInviteConfig,
@@ -295,7 +296,7 @@ export async function runAttemptsCommand(input: AttemptsCommandInput): Promise<n
 
     const before = await inviteSpentUsd()
     const summary: AttemptsSummary = await runAttempts(
-      { groupID, attempts: created, verifyCommand: verify.command, targetDirectory: cwd },
+      { groupID, attempts: created, verifyCommand: verify.command, targetDirectory: cwd, base },
       {
         execRun: (attempt) =>
           execAttemptRun({
@@ -321,6 +322,19 @@ export async function runAttemptsCommand(input: AttemptsCommandInput): Promise<n
           if (event.type === "attempt_finished") progress(`Attempt ${event.index} finished (run ${event.ok ? "succeeded" : "errored"}).`)
           if (event.type === "attempt_verified") progress(`Attempt ${event.index} verification: ${event.status}.`)
           if (event.type === "winner") progress(`Attempt ${event.index} is the verified winner.`)
+          if (event.type === "attempt_passing") {
+            // Incremental review (S-ENV4): the passing attempt's
+            // branch and diffstat are announced at its verdict, while
+            // slower attempts may still be running.
+            progress(
+              `Attempt ${event.index} verified${event.winner ? " (winner)" : ""} — review it now: ${event.branch ? `git diff ${base.slice(0, 12)}...${event.branch}` : "diff unavailable"}${event.diffstat ? ` · ${formatAttemptDiffstat(event.diffstat)}` : ""}`,
+            )
+          }
+          if (event.type === "distillation_deferred") {
+            progress(
+              `Several attempts passed: distillation is deferred for review (winner attempt ${event.winnerIndex} by default; switch with: grist attempts adopt ${event.groupID} <index>).`,
+            )
+          }
         },
       },
     )
@@ -337,6 +351,7 @@ export async function runAttemptsCommand(input: AttemptsCommandInput): Promise<n
             base,
             verify_command: verify.command,
             winner: summary.winnerIndex ?? null,
+            distillation_deferred: summary.distillationDeferred,
             ...(spendUsd !== undefined ? { spend_usd: spendUsd } : {}),
             attempts: summary.attempts.map((attempt) => ({
               index: attempt.index,
@@ -348,6 +363,20 @@ export async function runAttemptsCommand(input: AttemptsCommandInput): Promise<n
               verification: attempt.verification,
               winner: attempt.winner,
               also_verified: attempt.alsoVerified,
+              ...(attempt.diffstat
+                ? {
+                    diffstat: {
+                      files: attempt.diffstat.files,
+                      additions: attempt.diffstat.additions,
+                      deletions: attempt.diffstat.deletions,
+                      tests_added: attempt.diffstat.testsAdded,
+                      tests_modified: attempt.diffstat.testsModified,
+                    },
+                  }
+                : {}),
+              branch_kept: attempt.branchKept,
+              ...(attempt.retentionError ? { retention_error: attempt.retentionError } : {}),
+              distillation: attempt.distillation,
               promoted_memories: attempt.promoted,
               environment_removed: attempt.removed,
             })),
