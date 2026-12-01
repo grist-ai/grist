@@ -485,6 +485,13 @@ export async function runCodexActor(input: {
     args: [
       "exec",
       "--json",
+      // `codex exec` defaults to a read-only sandbox, in which the actor
+      // can produce code as text but never apply it — every run would end
+      // with no checkable change and grade attested at best. An actor run
+      // is a worktree task: it needs workspace write access, the same
+      // posture the interactive CLI grants inside a project.
+      "-s",
+      "workspace-write",
       ...(input.instructions ? ["-c", `developer_instructions=${JSON.stringify(input.instructions)}`] : []),
       input.prompt,
     ],

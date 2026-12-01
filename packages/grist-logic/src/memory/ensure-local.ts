@@ -15,6 +15,10 @@ export type ManagedLocal = {
 
 let boot: Promise<ManagedLocal | undefined> | undefined
 let child: ChildProcess | undefined
+let retryAfter = 0
+
+/** How long a failed boot suppresses further boot attempts in this process. */
+const FAILURE_COOLDOWN_MS = 60_000
 
 /**
  * Ensure Supermemory local is reachable for Grist.
@@ -30,7 +34,15 @@ export function ensureSupermemoryLocal(input?: {
   baseURL?: string
   fetch?: typeof globalThis.fetch
 }): Promise<ManagedLocal | undefined> {
-  boot ??= bootSupermemoryLocal(input)
+  if (!boot && Date.now() < retryAfter) return Promise.resolve(undefined)
+  boot ??= bootSupermemoryLocal(input).then((result) => {
+    // A failed boot (no provider key configured, a wedged binary) does
+    // not heal in seconds, and a run asks for memory from several
+    // subsystems in sequence. Without a cooldown each ask pays a fresh
+    // spawn plus readiness wait for the same known failure.
+    if (!result) retryAfter = Date.now() + FAILURE_COOLDOWN_MS
+    return result
+  })
   return boot
 }
 
@@ -106,29 +118,49 @@ async function bootSupermemoryLocal(input?: {
     stdio: ["ignore", "pipe", "pipe"],
   })
 
+  let outputTail = ""
+  let childExit: number | null | undefined
+  let ready = false
   const onChunk = (chunk: Buffer | string) => {
     const text = typeof chunk === "string" ? chunk : chunk.toString("utf8")
+    outputTail = (outputTail + text).slice(-1000)
     const match = text.match(/api key\s+(sm_\S+)/i)
     if (match?.[1] && !apiKey) apiKey = match[1]
   }
   child.stdout?.on("data", onChunk)
   child.stderr?.on("data", onChunk)
   child.on("exit", (code) => {
-    gristWarn(`[grist:memory] supermemory-server exited code=${code}`)
+    childExit = code
+    // A post-ready exit is news; a pre-ready exit is reported by the
+    // readiness loop below with the server's own last words attached.
+    if (ready) gristWarn(`[grist:memory] supermemory-server exited code=${code}`)
     child = undefined
     boot = undefined
   })
 
   const deadline = Date.now() + 90_000
   while (Date.now() < deadline) {
+    // A server that died during startup (its fatal config errors exit
+    // in about a second) will never become healthy: stop polling at
+    // once instead of waiting out the deadline on every boot attempt.
+    if (childExit !== undefined) break
     if (await healthy(baseURL, fetchFn)) {
       if (apiKey && !process.env.SUPERMEMORY_API_KEY) {
         process.env.SUPERMEMORY_API_KEY = apiKey
       }
+      ready = true
       gristLog(`[grist:memory] supermemory ready at ${baseURL}`)
       return { baseURL, apiKey: apiKey ?? existingKey, managed: true }
     }
     await new Promise((resolve) => setTimeout(resolve, 400))
+  }
+
+  if (childExit !== undefined) {
+    const tail = outputTail.trim().split("\n").filter(Boolean).slice(-2).join(" ")
+    gristWarn(
+      `[grist:memory] supermemory-server exited (code=${childExit}) before becoming ready${tail ? ` — ${tail}` : ""}; falling back to file store`,
+    )
+    return undefined
   }
 
   gristWarn("[grist:memory] supermemory-server failed to become ready — falling back to file store")

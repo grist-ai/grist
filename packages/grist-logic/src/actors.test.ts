@@ -301,6 +301,9 @@ describe("handoff instructions (UNI spec §5.3)", () => {
     expect(args).toContain("developer_instructions=")
     expect(args).toContain("HANDOFF MARKER: do not retry the guess")
     expect(args).toContain("the ask")
+    // `codex exec` defaults to a read-only sandbox; the driver must ask
+    // for workspace write access or the actor can never apply a change.
+    expect(args).toContain("workspace-write")
   })
 })
 
