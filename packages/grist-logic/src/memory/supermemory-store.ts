@@ -142,7 +142,8 @@ export function createSupermemoryStore(input?: {
 
 /** Prefer Supermemory when key/URL is set or local mode is requested. */
 export function shouldUseSupermemory(): boolean {
-  if (process.env.GRIST_MEMORY === "off" || process.env.GRIST_MEMORY === "file") return false
+  if (process.env.GRIST_MEMORY === "off" || process.env.GRIST_MEMORY === "file" || process.env.GRIST_MEMORY === "local")
+    return false
   if (process.env.GRIST_MEMORY === "supermemory") return true
   if ((process.env.SUPERMEMORY_API_KEY ?? "").trim()) return true
   if ((process.env.SUPERMEMORY_BASE_URL ?? process.env.SUPERMEMORY_API_URL ?? "").trim()) return true

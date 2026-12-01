@@ -1,4 +1,5 @@
 import { createFileStore } from "./file-store.js"
+import { createLocalStore } from "./local-store.js"
 import { ensureSupermemoryLocal } from "./ensure-local.js"
 import { createSupermemoryStore, shouldUseSupermemory } from "./supermemory-store.js"
 import type { MemoryStore } from "./types.js"
@@ -6,7 +7,9 @@ import type { MemoryStore } from "./types.js"
 /**
  * Resolve memory backend:
  * - `GRIST_MEMORY=off` → none
- * - `GRIST_MEMORY=file` → local `.grist/memory.json`
+ * - `GRIST_MEMORY=file` → local `.grist/memory.json`, substring recall
+ * - `GRIST_MEMORY=local` → in-process store on the same file, BM25 recall
+ *   (Grist's own replication of the sidecar's role; no server, no key)
  * - default / `supermemory` / `SUPERMEMORY_*` → managed Supermemory local sidecar
  *   (auto-starts `supermemory-server` if installed), else file fallback
  *
@@ -16,6 +19,7 @@ import type { MemoryStore } from "./types.js"
 export function createMemoryStore(input?: { cwd?: string }): MemoryStore | undefined {
   if (process.env.GRIST_MEMORY === "off") return undefined
   if (process.env.GRIST_MEMORY === "file") return createFileStore({ cwd: input?.cwd })
+  if (process.env.GRIST_MEMORY === "local") return createLocalStore({ cwd: input?.cwd })
 
   if (shouldUseSupermemory() || preferManagedSupermemory()) {
     return createManagedSupermemoryStore(input)
@@ -86,6 +90,7 @@ export {
 } from "./attempt-capture.js"
 export { isVerifiedOutcome, requireVerified, decayScore, defaultWeight } from "./verified.js"
 export { createFileStore } from "./file-store.js"
+export { createLocalStore, tokenizeMemoryText } from "./local-store.js"
 export { createSupermemoryStore, shouldUseSupermemory } from "./supermemory-store.js"
 export { ensureSupermemoryLocal, resolveSupermemoryBinary } from "./ensure-local.js"
 export { formatHits } from "./format.js"
