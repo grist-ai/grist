@@ -69,13 +69,17 @@ function createManagedSupermemoryStore(input?: { cwd?: string }): MemoryStore {
 
 export * from "./types.js"
 export {
+  attemptGroupDirectory,
   attemptMarkerPath,
+  clearPendingMemory,
   createPendingMemoryStore,
   pendingMemoryPath,
   promoteAttemptMemory,
   readAttemptMarker,
   readPendingMemory,
   removeAttemptMarker,
+  retainPendingCapture,
+  retainedPendingPath,
   writeAttemptMarker,
   type AttemptMarker,
   type PromoteAttemptMemoryResult,

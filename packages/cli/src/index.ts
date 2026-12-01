@@ -118,6 +118,10 @@ const Handlers = Runtime.handlers(Commands, {
     checkpoints: () => import("./commands/handlers/env/checkpoints"),
     restore: () => import("./commands/handlers/env/restore"),
   },
+  attempts: {
+    adopt: () => import("./commands/handlers/attempts/adopt"),
+    prune: () => import("./commands/handlers/attempts/prune"),
+  },
   conversation: {
     list: () => import("./commands/handlers/conversation/list"),
     show: () => import("./commands/handlers/conversation/show"),

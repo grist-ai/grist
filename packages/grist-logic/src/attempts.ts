@@ -15,10 +15,24 @@
  * - Attempts run concurrently and are verified in FINISH order, each
  *   by a fresh run of the repo's check command in the attempt's own
  *   worktree — never by the agent's own claim that its checks passed.
+ *   Verification starts as soon as the first attempt finishes, so the
+ *   winner is known (and reviewable) while slower attempts still run.
  * - The winner is the FIRST finisher whose verification passes.
- *   Later finishers that also pass are recorded as `alsoVerified` —
- *   they still lose: their environments are removed and their capture
- *   is discarded with them. Exactly one attempt ever lands.
+ *   Exactly one attempt ever lands.
+ * - Later finishers that also pass are recorded as `alsoVerified`
+ *   (S-ENV4): they still lose, but reviewably — their worktree is
+ *   removed while their branch is kept, their diffstat is recorded
+ *   at verdict time, and the summary compares every passing attempt
+ *   so the user can adopt a different one. Kept branches are removed
+ *   when the winner's environment is cleaned up, or by prune; there
+ *   is no time-based expiry.
+ * - Distillation follows adoption (D-AVR5): with a single passer,
+ *   the winner's capture promotes at the verdict, as it always has.
+ *   With several passers, every passer's capture is retained in the
+ *   attempt-group store and promotion is deferred until adoption
+ *   settles — exactly one attempt's records promote, the adopted one
+ *   (the winner by default), and the others are discarded. Attempts
+ *   that did not verify never distill.
  * - A run that errors (the process failed, an error event surfaced)
  *   is `errored`, never a verification failure, and is never verified:
  *   a crashed run does not get to win on a stale tree.
@@ -33,7 +47,16 @@
  */
 import fs from "node:fs"
 import path from "node:path"
-import { promoteAttemptMemory, removeAttemptMarker } from "./memory/attempt-capture.js"
+import { attemptDiffstat, commitAttemptWorktree, type AttemptDiffstat } from "./attempt-git.js"
+import { writeAttemptGroupRecord, type AttemptGroupPasser } from "./attempt-groups.js"
+import {
+  clearPendingMemory,
+  promoteAttemptMemory,
+  removeAttemptMarker,
+  retainPendingCapture,
+} from "./memory/attempt-capture.js"
+
+export type { AttemptDiffstat } from "./attempt-git.js"
 
 export const MAX_ATTEMPTS = 5
 
@@ -64,13 +87,14 @@ export type AttemptsDeps = {
   execRun: (attempt: AttemptEnv) => Promise<AttemptExecResult>
   /** Run the verification command fresh in the attempt's worktree. */
   verify: (attempt: AttemptEnv) => Promise<AttemptVerifyResult>
-  /** Wait for the winner's session-end distillation to settle into
-   * its pending store (capture is fire-and-forget server-side, so the
-   * verdict must not race it). */
+  /** Wait for a passing attempt's session-end distillation to settle
+   * into its pending store (capture is fire-and-forget server-side,
+   * so promotion and retention must not race it). */
   settle: (attempt: AttemptEnv) => Promise<void>
-  /** Remove a losing attempt's environment (worktree and all). A
-   * failure is reported in the summary, never thrown — the verdict
-   * has already been reached by then. */
+  /** Remove a losing attempt's environment (its worktree; a kept
+   * branch is a git ref and survives worktree removal). A failure is
+   * reported in the summary, never thrown — the verdict has already
+   * been reached by then. */
   removeAttempt: (attempt: AttemptEnv) => Promise<{ removed: boolean; error?: string }>
   /** Progress narration for the CLI's live output. */
   onProgress?: (event: AttemptsProgress) => void
@@ -80,7 +104,11 @@ export type AttemptsProgress =
   | { type: "attempt_finished"; index: number; ok: boolean }
   | { type: "attempt_verified"; index: number; status: "passed" | "failed" | "errored" }
   | { type: "winner"; index: number }
+  /** A passing attempt's branch and diffstat are ready for review —
+   * fired at its verdict, before slower attempts finish. */
+  | { type: "attempt_passing"; index: number; winner: boolean; branch?: string; diffstat?: AttemptDiffstat }
   | { type: "promoted"; index: number; promoted: number; skipped: number }
+  | { type: "distillation_deferred"; groupID: string; winnerIndex: number }
   | { type: "removed"; index: number; removed: boolean }
 
 export type AttemptOutcome = {
@@ -97,12 +125,28 @@ export type AttemptOutcome = {
   verifyOutputTail?: string
   verifyError?: string
   winner: boolean
-  /** Verified, but a faster finisher won. Recorded for honesty; the
-   * attempt still loses its environment and its capture. */
+  /** Verified, but a faster finisher won. The attempt still loses —
+   * but its branch is kept for review (see branchKept) and its
+   * capture is retained until adoption settles (see distillation). */
   alsoVerified: boolean
-  /** Memory records promoted from this attempt (winner only). */
+  /** Diffstat against the shared attempt base, recorded at verdict
+   * time (passing attempts, when the run was given a base). */
+  diffstat?: AttemptDiffstat
+  /** The attempt's branch survives its worktree's removal and
+   * carries the verified diff — it can be reviewed and adopted. */
+  branchKept: boolean
+  /** Branch retention (verdict commit / diffstat) failed; the
+   * verdict itself stands, but there may be nothing to review. */
+  retentionError?: string
+  /** Memory records promoted from this attempt (the adopted attempt
+   * only — the winner, unless adoption settles on another passer). */
   promoted: number
   promotionSkipped: number
+  /** promoted = capture promoted at the verdict (single passer);
+   * deferred = retained in the attempt-group store until adoption
+   * settles; none = nothing to distill (did not verify, or no
+   * winner). */
+  distillation: "promoted" | "deferred" | "none"
   /** The environment was removed at the verdict (losers, and every
    * attempt when there is no winner). */
   removed: boolean
@@ -113,6 +157,9 @@ export type AttemptsSummary = {
   groupID: string
   verifyCommand: string
   winnerIndex?: number
+  /** Several attempts passed: no capture has been promoted yet;
+   * distillation settles on adoption (winner by default). */
+  distillationDeferred: boolean
   attempts: AttemptOutcome[]
 }
 
@@ -127,9 +174,14 @@ export async function runAttempts(
     groupID: string
     attempts: AttemptEnv[]
     verifyCommand: string
-    /** The directory whose memory store receives the winner's
-     * promoted capture — the checkout the user invoked from. */
+    /** The directory whose memory store receives the promoted
+     * capture — the checkout the user invoked from. */
     targetDirectory: string
+    /** The shared commit every attempt started from. Given a base,
+     * each passing attempt's work is committed to its branch at
+     * verdict time and its diffstat recorded, so the branch carries
+     * a reviewable diff (S-ENV4). */
+    base?: string
   },
   deps: AttemptsDeps,
 ): Promise<AttemptsSummary> {
@@ -144,15 +196,72 @@ export async function runAttempts(
       verification: "not_run",
       winner: false,
       alsoVerified: false,
+      branchKept: false,
       promoted: 0,
       promotionSkipped: 0,
+      distillation: "none",
       removed: false,
     })
   }
 
-  // Launch all attempts concurrently; completions land in finish
-  // order, which is the order verification (and winning) follows.
-  const completions: { attempt: AttemptEnv; exec: AttemptExecResult }[] = []
+  let winner: AttemptEnv | undefined
+  const passers: AttemptEnv[] = []
+
+  // Judge one finished attempt: verify it, and on a pass record the
+  // verdict (winner / alsoVerified) and prepare its branch for
+  // review. Judging runs on the finish-order chain below, so the
+  // verdict order is exactly the finish order.
+  const judge = async (attempt: AttemptEnv, exec: AttemptExecResult): Promise<void> => {
+    const outcome = outcomes.get(attempt.index)
+    if (!outcome) return
+    if (exec.sessionID) outcome.sessionID = exec.sessionID
+    if (!exec.ok) {
+      outcome.run = "errored"
+      outcome.runError = exec.error ?? "the run reported an error"
+      return
+    }
+    outcome.run = "succeeded"
+    const verdict = await deps.verify(attempt)
+    outcome.verification = verdict.status
+    if (verdict.status === "errored") outcome.verifyError = verdict.error
+    else if (verdict.outputTail) outcome.verifyOutputTail = verdict.outputTail
+    deps.onProgress?.({ type: "attempt_verified", index: attempt.index, status: verdict.status })
+    if (verdict.status !== "passed") return
+    if (!winner) {
+      winner = attempt
+      outcome.winner = true
+      deps.onProgress?.({ type: "winner", index: attempt.index })
+    } else {
+      outcome.alsoVerified = true
+    }
+    passers.push(attempt)
+    // Retention prep, at verdict time: commit the worktree's work to
+    // the attempt's branch and record the diffstat against the base,
+    // so the branch carries the verified diff after the worktree is
+    // gone. A failure is recorded, never thrown — the verdict stands.
+    if (input.base && attempt.branch) {
+      try {
+        commitAttemptWorktree(attempt.directory, `grist: attempt ${attempt.index} of ${input.groupID} (verified)`)
+        outcome.diffstat = attemptDiffstat({ directory: attempt.directory, base: input.base, branch: attempt.branch })
+        outcome.branchKept = true
+      } catch (error) {
+        outcome.retentionError = error instanceof Error ? error.message : "branch retention failed"
+      }
+    }
+    deps.onProgress?.({
+      type: "attempt_passing",
+      index: attempt.index,
+      winner: outcome.winner,
+      ...(attempt.branch ? { branch: attempt.branch } : {}),
+      ...(outcome.diffstat ? { diffstat: outcome.diffstat } : {}),
+    })
+  }
+
+  // Launch all attempts concurrently. Each completion appends its
+  // judging to a chain in finish order, so verification starts as
+  // soon as the first attempt finishes — the winner is declared (and
+  // its branch reviewable) while slower attempts are still running.
+  let chain: Promise<void> = Promise.resolve()
   await Promise.all(
     input.attempts.map(async (attempt) => {
       let exec: AttemptExecResult
@@ -161,38 +270,14 @@ export async function runAttempts(
       } catch (error) {
         exec = { ok: false, error: error instanceof Error ? error.message : "the run failed to start" }
       }
-      completions.push({ attempt, exec })
       deps.onProgress?.({ type: "attempt_finished", index: attempt.index, ok: exec.ok })
+      chain = chain.then(() => judge(attempt, exec))
     }),
   )
+  await chain
 
-  let winner: AttemptEnv | undefined
-  for (const completion of completions) {
-    const outcome = outcomes.get(completion.attempt.index)
-    if (!outcome) continue
-    if (completion.exec.sessionID) outcome.sessionID = completion.exec.sessionID
-    if (!completion.exec.ok) {
-      outcome.run = "errored"
-      outcome.runError = completion.exec.error ?? "the run reported an error"
-      continue
-    }
-    outcome.run = "succeeded"
-    const verdict = await deps.verify(completion.attempt)
-    outcome.verification = verdict.status
-    if (verdict.status === "errored") outcome.verifyError = verdict.error
-    else if (verdict.outputTail) outcome.verifyOutputTail = verdict.outputTail
-    deps.onProgress?.({ type: "attempt_verified", index: completion.attempt.index, status: verdict.status })
-    if (verdict.status !== "passed") continue
-    if (!winner) {
-      winner = completion.attempt
-      outcome.winner = true
-      deps.onProgress?.({ type: "winner", index: completion.attempt.index })
-    } else {
-      outcome.alsoVerified = true
-    }
-  }
-
-  if (winner) {
+  let distillationDeferred = false
+  if (winner && passers.length === 1) {
     const outcome = outcomes.get(winner.index)
     // Capture is fire-and-forget on the session's terminal event; the
     // winner's pending records must be on disk before promotion reads
@@ -207,6 +292,7 @@ export async function runAttempts(
     if (outcome) {
       outcome.promoted = promotion.promoted.length
       outcome.promotionSkipped = promotion.skipped
+      outcome.distillation = "promoted"
     }
     deps.onProgress?.({
       type: "promoted",
@@ -214,6 +300,46 @@ export async function runAttempts(
       promoted: promotion.promoted.length,
       skipped: promotion.skipped,
     })
+  } else if (winner) {
+    // Several passers: distillation follows adoption (D-AVR5). Every
+    // passer's pending capture is retained in the group store —
+    // before any worktree is removed — and the group record tracks
+    // the kept branches for review and later cleanup. The winner's
+    // marker comes off and its own pending store is drained, so the
+    // kept environment captures normally from here on.
+    for (const passer of passers) {
+      await deps.settle(passer)
+      retainPendingCapture({
+        attemptDirectory: passer.directory,
+        targetDirectory: input.targetDirectory,
+        groupID: input.groupID,
+        index: passer.index,
+      })
+      const outcome = outcomes.get(passer.index)
+      if (outcome) outcome.distillation = "deferred"
+    }
+    clearPendingMemory(winner.directory)
+    removeAttemptMarker(winner.directory)
+    const groupPassers: AttemptGroupPasser[] = passers.map((passer) => {
+      const outcome = outcomes.get(passer.index)
+      return {
+        index: passer.index,
+        name: passer.name,
+        ...(passer.branch ? { branch: passer.branch } : {}),
+        ...(outcome?.diffstat ? { diffstat: outcome.diffstat } : {}),
+      }
+    })
+    writeAttemptGroupRecord(input.targetDirectory, {
+      version: 1,
+      groupID: input.groupID,
+      winnerIndex: winner.index,
+      winnerName: winner.name,
+      distilled: false,
+      passers: groupPassers,
+      createdAt: Date.now(),
+    })
+    distillationDeferred = true
+    deps.onProgress?.({ type: "distillation_deferred", groupID: input.groupID, winnerIndex: winner.index })
   }
 
   for (const attempt of input.attempts) {
@@ -231,6 +357,7 @@ export async function runAttempts(
     groupID: input.groupID,
     verifyCommand: input.verifyCommand,
     ...(winner ? { winnerIndex: winner.index } : {}),
+    distillationDeferred,
     attempts: input.attempts.map((attempt) => outcomes.get(attempt.index)).filter((outcome) => outcome !== undefined),
   }
 }
@@ -278,6 +405,17 @@ export function detectVerifyCommand(
   return { command: `${manager} run ${script}`, source: `package.json scripts.${script} (via ${manager})` }
 }
 
+/** One line describing an attempt's diff: size, then the test-change
+ * annotation (added vs modified test files, named). */
+export function formatAttemptDiffstat(diffstat: AttemptDiffstat): string {
+  const size = `${diffstat.files} file${diffstat.files === 1 ? "" : "s"} changed, +${diffstat.additions} −${diffstat.deletions}`
+  const tests: string[] = []
+  if (diffstat.testsAdded.length > 0) tests.push(`${diffstat.testsAdded.length} added (${diffstat.testsAdded.join(", ")})`)
+  if (diffstat.testsModified.length > 0)
+    tests.push(`${diffstat.testsModified.length} modified (${diffstat.testsModified.join(", ")})`)
+  return `${size} · tests: ${tests.length > 0 ? tests.join(", ") : "none"}`
+}
+
 /** One-line-per-attempt rendering of a finished attempts cycle. */
 export function formatAttemptsSummary(
   summary: AttemptsSummary,
@@ -294,11 +432,37 @@ export function formatAttemptsSummary(
         `  Keep working in it:  grist run --env ${winner.name} "…"` +
           (winner.branch ? `\n  Or adopt its branch:  git merge ${winner.branch}` : ""),
       )
-      lines.push(
-        winner.promoted > 0
-          ? `  Memory: ${winner.promoted} verified record${winner.promoted === 1 ? "" : "s"} distilled from the winning session${winner.sessionID ? ` ${winner.sessionID}` : ""} (only the winner distills).`
-          : "  Memory: the winning trajectory held no verified success to distill (capture requires a passing check inside the run itself).",
-      )
+      if (summary.distillationDeferred) {
+        const passers = summary.attempts.filter((attempt) => attempt.winner || attempt.alsoVerified).length
+        lines.push(
+          `  Memory: distillation is deferred — ${passers} attempts passed and every passing capture is retained. The winner distills by default; to distill another passer instead: grist attempts adopt ${summary.groupID} <index>. It settles to the winner on \`grist attempts prune\` or when the winner's environment is removed. Nothing has been promoted yet.`,
+        )
+      } else {
+        lines.push(
+          winner.promoted > 0
+            ? `  Memory: ${winner.promoted} verified record${winner.promoted === 1 ? "" : "s"} distilled from the winning session${winner.sessionID ? ` ${winner.sessionID}` : ""} (only the winner distills).`
+            : "  Memory: the winning trajectory held no verified success to distill (capture requires a passing check inside the run itself).",
+        )
+      }
+    }
+    const alsoVerified = summary.attempts.filter((attempt) => attempt.alsoVerified)
+    if (alsoVerified.length > 0) {
+      const winnerOutcome = summary.attempts.find((attempt) => attempt.index === summary.winnerIndex)
+      const passing = [winnerOutcome, ...alsoVerified].filter((attempt) => attempt !== undefined)
+      lines.push("Passing attempts, for review (winner first):")
+      for (const attempt of passing) {
+        const parts = [`  Attempt ${attempt.index}${attempt.winner ? " (winner)" : ""}`]
+        parts.push(attempt.branch ? `branch ${attempt.branch}` : "no branch")
+        parts.push(attempt.diffstat ? formatAttemptDiffstat(attempt.diffstat) : "diff size unavailable")
+        if (attempt.branch) parts.push(`adopt: git merge ${attempt.branch}`)
+        lines.push(parts.join(" · "))
+      }
+      const kept = passing.map((attempt) => attempt.branch).filter((branch) => branch !== undefined)
+      if (kept.length > 0) {
+        lines.push(
+          `Kept branches: ${kept.join(", ")} — removed when the winner's environment is removed, or by \`grist attempts prune\`. There is no time-based expiry.`,
+        )
+      }
     }
   } else {
     lines.push(`No winner: no attempt passed \`${summary.verifyCommand}\`. Nothing landed, nothing distilled.`)
@@ -314,8 +478,14 @@ export function formatAttemptsSummary(
           : `verification ${attempt.verification}`,
     )
     if (attempt.winner) parts.push("WINNER — environment kept")
-    else if (attempt.alsoVerified) parts.push("also verified, but a faster attempt won — environment removed, capture discarded")
-    else if (attempt.removed) parts.push("environment removed, capture discarded")
+    else if (attempt.alsoVerified) {
+      parts.push(
+        attempt.branchKept
+          ? "also verified, but a faster attempt won — worktree removed, branch kept for review, capture retained pending adoption"
+          : "also verified, but a faster attempt won — worktree removed, capture retained pending adoption",
+      )
+      if (attempt.retentionError) parts.push(`branch retention FAILED: ${attempt.retentionError}`)
+    } else if (attempt.removed) parts.push("environment removed, capture discarded")
     else if (attempt.removeError) parts.push(`environment removal FAILED: ${attempt.removeError}`)
     if (attempt.sessionID) parts.push(`session ${attempt.sessionID}`)
     lines.push("  " + parts.join(" · "))

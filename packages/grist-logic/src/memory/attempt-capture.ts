@@ -21,12 +21,17 @@
  * lost and nothing is committed: the records sit attributable to their
  * attempt session, in the attempt's own directory.
  *
- * After the verdict the orchestrator promotes exactly one attempt —
- * the verified winner — via `promoteAttemptMemory`, which replays the
- * pending records into the target directory's real store (rewriting
- * the container to the target's, deduping by signature exactly the way
- * the distillers do). Losers are never promoted; their pending files
- * are discarded with their worktrees.
+ * After the verdict the orchestrator promotes exactly one attempt
+ * via `promoteAttemptMemory`, which replays the pending records into
+ * the target directory's real store (rewriting the container to the
+ * target's, deduping by signature exactly the way the distillers do).
+ * With a single passer that is the winner, promoted at the verdict.
+ * With several passers (S-ENV4, D-AVR5) promotion is deferred: every
+ * passer's pending file is retained in the target's attempt-group
+ * store, and exactly one — the adopted attempt, the winner by
+ * default — is promoted when adoption settles. Attempts that did not
+ * verify are never promoted; their pending files are discarded with
+ * their worktrees, exactly as before.
  */
 import fs from "node:fs"
 import path from "node:path"
@@ -93,13 +98,54 @@ export function removeAttemptMarker(directory: string): void {
 
 type PendingShape = { records: MemoryRecord[] }
 
-function loadPending(directory: string): PendingShape {
+function loadPendingFile(file: string): PendingShape {
   try {
-    const parsed = JSON.parse(fs.readFileSync(pendingMemoryPath(directory), "utf8")) as PendingShape
+    const parsed = JSON.parse(fs.readFileSync(file, "utf8")) as PendingShape
     return { records: Array.isArray(parsed.records) ? parsed.records : [] }
   } catch {
     return { records: [] }
   }
+}
+
+function loadPending(directory: string): PendingShape {
+  return loadPendingFile(pendingMemoryPath(directory))
+}
+
+/** Empty an attempt's pending store (its records have been retained
+ * elsewhere — see retainPendingCapture — and must not replay twice). */
+export function clearPendingMemory(directory: string): void {
+  savePending(directory, { records: [] })
+}
+
+/**
+ * Retained capture for attempt groups (S-ENV4, D-AVR5): when more
+ * than one attempt verifies, no capture is promoted at the verdict —
+ * each passing attempt's pending file is copied into the target
+ * directory's group store, so it survives the losing worktrees'
+ * removal and can still be promoted if that attempt is adopted.
+ */
+export function attemptGroupDirectory(targetDirectory: string, groupID: string): string {
+  return path.join(targetDirectory, ".grist", "attempt-groups", groupID)
+}
+
+export function retainedPendingPath(targetDirectory: string, groupID: string, index: number): string {
+  return path.join(attemptGroupDirectory(targetDirectory, groupID), `pending-${index}.json`)
+}
+
+/** Copy an attempt's pending file into the group store. Returns false
+ * when the attempt distilled nothing (no file to retain). */
+export function retainPendingCapture(input: {
+  attemptDirectory: string
+  targetDirectory: string
+  groupID: string
+  index: number
+}): boolean {
+  const source = pendingMemoryPath(input.attemptDirectory)
+  if (!fs.existsSync(source)) return false
+  const destination = retainedPendingPath(input.targetDirectory, input.groupID, input.index)
+  fs.mkdirSync(path.dirname(destination), { recursive: true })
+  fs.copyFileSync(source, destination)
+  return true
 }
 
 function savePending(directory: string, shape: PendingShape): void {
@@ -201,8 +247,14 @@ export async function promoteAttemptMemory(input: {
   attemptDirectory: string
   targetDirectory: string
   createStore?: (cwd: string) => MemoryStore | undefined
+  /** Promote from a retained pending file (attempt-groups store)
+   * instead of the attempt worktree's own pending file. The retained
+   * file is deleted once its records have been replayed or deduped. */
+  pendingFile?: string
 }): Promise<PromoteAttemptMemoryResult> {
-  const pending = [...loadPending(input.attemptDirectory).records].toSorted((a, b) => a.createdAt - b.createdAt)
+  const pending = [...loadPendingFile(input.pendingFile ?? pendingMemoryPath(input.attemptDirectory)).records].toSorted(
+    (a, b) => a.createdAt - b.createdAt,
+  )
   if (pending.length === 0) return { promoted: [], skipped: 0, pending: 0 }
   // Resolved lazily: the store factory lives in this package's barrel,
   // which also re-exports this module.
@@ -236,6 +288,14 @@ export async function promoteAttemptMemory(input: {
       if (signature) signatures.add(signature)
     }
   }
-  savePending(input.attemptDirectory, { records: [] })
+  if (input.pendingFile) {
+    try {
+      fs.unlinkSync(input.pendingFile)
+    } catch {
+      // Already gone — its records are replayed either way.
+    }
+  } else {
+    savePending(input.attemptDirectory, { records: [] })
+  }
   return { promoted, skipped, pending: pending.length }
 }

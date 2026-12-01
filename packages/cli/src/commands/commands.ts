@@ -583,6 +583,29 @@ const Root = Spec.make(typeof OPENCODE_CLI_NAME === "string" ? OPENCODE_CLI_NAME
         }),
       ],
     }),
+    Spec.make("attempts", {
+      description:
+        "Review parallel-attempt groups (S-ENV4): when several attempts of one task verify, their branches are kept for comparison and distillation is deferred until adoption settles",
+      commands: [
+        Spec.make("adopt", {
+          description:
+            "Choose which passing attempt of a group distills into memory — the winner by default; adopting another passer promotes its retained capture and discards the winner's. This settles distillation only: adopting the attempt's code stays the manual `git merge <branch>` from the run summary",
+          params: {
+            group: Argument.String("group").pipe(
+              Argument.withDescription("Attempt group id (grp_…, printed by the attempts run summary)"),
+            ),
+            index: Argument.String("index").pipe(
+              Argument.withDescription("The passing attempt's number within the group (see the run summary's comparison block)"),
+            ),
+          },
+        }),
+        Spec.make("prune", {
+          description:
+            "Close every retained attempt group in this checkout: settle distillation on the winner (or the adopted attempt), delete the kept alsoVerified branches, and drop the group records. The winner's own branch and environment are untouched",
+          params: {},
+        }),
+      ],
+    }),
     Spec.make("conversation", {
       description: "Inspect conversations (durable threads of work spanning sessions)",
       commands: [
