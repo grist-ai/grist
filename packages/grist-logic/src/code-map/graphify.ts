@@ -199,7 +199,7 @@ export type DisplayGraph = {
 }
 
 const DISPLAY_EDGE_CAP = 3000
-const LAYOUT_ITERATIONS = 120
+const LAYOUT_ITERATIONS = 250
 
 /**
  * The bounded subgraph the code-map scene draws: the most-connected
@@ -208,9 +208,9 @@ const LAYOUT_ITERATIONS = 120
  * Layout is deterministic — no randomness anywhere — so the same
  * graph always serves the same picture (and renders stable snaps).
  * Nodes start on golden-angle spirals around per-community centers,
- * then relax under a bounded Fruchterman-Reingold pass (repulsion
- * between every pair, attraction along edges, linear cooling), and
- * the result is fit into the unit square.
+ * then relax under a bounded ForceAtlas2-style pass (degree-weighted
+ * repulsion, linear edge attraction, linear cooling), and the
+ * result is fit into the unit square.
  */
 export function buildDisplayGraph(graph: LoadedGraph, limit = 300): DisplayGraph {
   const ranked = [...graph.nodes.values()]
@@ -272,9 +272,14 @@ export function buildDisplayGraph(graph: LoadedGraph, limit = 300): DisplayGraph
     })
   })
 
-  // Bounded force relaxation over the selection only. Displacements
-  // accumulate per iteration in selection order — fixed order, fixed
-  // iteration count, no RNG: the layout is a pure function of the graph.
+  // Bounded force relaxation over the selection only, ForceAtlas2-
+  // style: repulsion weighted by both endpoints' degrees (hubs push
+  // hard, leaves barely push at all — a plain Fruchterman-Reingold
+  // pass collapses a dense code graph into one ball), linear edge
+  // attraction, and a whisper of gravity so near-isolated nodes do
+  // not drift to the corners. Displacements accumulate per iteration
+  // in selection order — fixed order, fixed iteration count, no RNG:
+  // the layout is a pure function of the graph.
   const ids = selected.map((row) => row.node.id)
   const indexOf = new Map(ids.map((id, index) => [id, index]))
   const xs = ids.map((id) => positions.get(id)!.x)
@@ -286,11 +291,13 @@ export function buildDisplayGraph(graph: LoadedGraph, limit = 300): DisplayGraph
   })
   const n = ids.length
   if (n > 1) {
-    const k = Math.sqrt(1 / n)
+    const masses = selected.map((row) => row.degree + 1)
+    const meanMass = masses.reduce((sum, mass) => sum + mass, 0) / n
+    const massNorm = meanMass * meanMass
     const dispX = new Array<number>(n).fill(0)
     const dispY = new Array<number>(n).fill(0)
     for (let iteration = 0; iteration < LAYOUT_ITERATIONS; iteration++) {
-      const temperature = 0.08 * (1 - iteration / LAYOUT_ITERATIONS) + 0.004
+      const temperature = 0.05 * (1 - iteration / LAYOUT_ITERATIONS) + 0.003
       dispX.fill(0)
       dispY.fill(0)
       for (let i = 0; i < n; i++) {
@@ -298,7 +305,7 @@ export function buildDisplayGraph(graph: LoadedGraph, limit = 300): DisplayGraph
           const dx = xs[i]! - xs[j]!
           const dy = ys[i]! - ys[j]!
           const dist = Math.max(Math.hypot(dx, dy), 0.0001)
-          const force = (k * k) / dist
+          const force = (0.02 * masses[i]! * masses[j]!) / massNorm / dist
           const fx = (dx / dist) * force
           const fy = (dy / dist) * force
           dispX[i] += fx
@@ -311,15 +318,16 @@ export function buildDisplayGraph(graph: LoadedGraph, limit = 300): DisplayGraph
         const dx = xs[a]! - xs[b]!
         const dy = ys[a]! - ys[b]!
         const dist = Math.max(Math.hypot(dx, dy), 0.0001)
-        const force = (dist * dist) / k
-        const fx = (dx / dist) * force
-        const fy = (dy / dist) * force
+        const fx = dx * 0.9
+        const fy = dy * 0.9
         dispX[a] -= fx
         dispY[a] -= fy
         dispX[b] += fx
         dispY[b] += fy
       }
       for (let i = 0; i < n; i++) {
+        dispX[i] += (0.5 - xs[i]!) * 0.05
+        dispY[i] += (0.5 - ys[i]!) * 0.05
         const len = Math.max(Math.hypot(dispX[i]!, dispY[i]!), 0.0001)
         const step = Math.min(len, temperature)
         xs[i] += (dispX[i]! / len) * step
