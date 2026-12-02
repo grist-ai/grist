@@ -371,6 +371,8 @@ export type GristFanoutSubtaskResult = {
   endedAt: number | "Infinity" | "-Infinity" | "NaN"
 }
 
+export type GristFanoutSubtask = { title: string; message: string; actor: string }
+
 export type ConversationStatus = "active" | "done" | "archived"
 
 export type WebSearchID = string
@@ -989,6 +991,8 @@ export type GristFanoutRunResult = {
   status: "succeeded" | "partial" | "failed"
   subtasks: Array<GristFanoutSubtaskResult>
 }
+
+export type GristFanoutProposal = { conversationID: string; sessionID: string; subtasks: Array<GristFanoutSubtask> }
 
 export type ConversationInfo = {
   id: ConversationID
@@ -7227,6 +7231,19 @@ export type GristFanoutRunInput = {
 }
 
 export type GristFanoutRunOutput = GristFanoutRunResult
+
+export type GristFanoutProposeInput = {
+  readonly location?: { readonly location?: { readonly directory?: string | undefined } | undefined }["location"]
+  readonly message: { readonly message: string; readonly conversationID?: string; readonly title?: string }["message"]
+  readonly conversationID?: {
+    readonly message: string
+    readonly conversationID?: string
+    readonly title?: string
+  }["conversationID"]
+  readonly title?: { readonly message: string; readonly conversationID?: string; readonly title?: string }["title"]
+}
+
+export type GristFanoutProposeOutput = GristFanoutProposal
 
 export type GristConversationListInput = {
   readonly location?: { readonly location?: { readonly directory?: string | undefined } | undefined }["location"]

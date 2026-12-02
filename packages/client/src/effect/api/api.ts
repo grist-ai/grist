@@ -2392,6 +2392,21 @@ export type GristFanoutRunOutput = {
 }
 export type GristFanoutRunOperation<E = never> = (input: GristFanoutRunInput) => Effect.Effect<GristFanoutRunOutput, E>
 
+export type GristFanoutProposeInput = {
+  readonly location?: { readonly directory?: string | undefined } | undefined
+  readonly message: string
+  readonly conversationID?: string | undefined
+  readonly title?: string | undefined
+}
+export type GristFanoutProposeOutput = {
+  readonly conversationID: string
+  readonly sessionID: string
+  readonly subtasks: ReadonlyArray<{ readonly title: string; readonly message: string; readonly actor: string }>
+}
+export type GristFanoutProposeOperation<E = never> = (
+  input: GristFanoutProposeInput,
+) => Effect.Effect<GristFanoutProposeOutput, E>
+
 export type GristConversationListInput = { readonly location?: { readonly directory?: string | undefined } | undefined }
 export type GristConversationListOutput = { readonly conversations: ReadonlyArray<Conversation.Info> }
 export type GristConversationListOperation<E = never> = (
@@ -2455,7 +2470,7 @@ export interface GristApi<E = never> {
     }
   }
   readonly actor: { readonly run: GristActorRunOperation<E>; readonly list: GristActorListOperation<E> }
-  readonly fanout: { readonly run: GristFanoutRunOperation<E> }
+  readonly fanout: { readonly run: GristFanoutRunOperation<E>; readonly propose: GristFanoutProposeOperation<E> }
   readonly conversation: {
     readonly list: GristConversationListOperation<E>
     readonly create: GristConversationCreateOperation<E>
