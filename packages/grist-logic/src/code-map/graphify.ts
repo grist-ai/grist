@@ -336,21 +336,23 @@ export function buildDisplayGraph(graph: LoadedGraph, limit = 300): DisplayGraph
     }
   }
 
-  // Fit into [0.03, 0.97] with one uniform scale, centered.
-  let minX = Infinity
-  let maxX = -Infinity
-  let minY = Infinity
-  let maxY = -Infinity
-  for (let i = 0; i < n; i++) {
-    minX = Math.min(minX, xs[i]!)
-    maxX = Math.max(maxX, xs[i]!)
-    minY = Math.min(minY, ys[i]!)
-    maxY = Math.max(maxY, ys[i]!)
+  // Fit into the unit square with one uniform scale, centered —
+  // but fit the 2nd–98th percentile span, not the extremes: a few
+  // near-isolated stragglers otherwise stretch the frame and crush
+  // the connected core into a ball. Outliers clamp to the frame.
+  const bound = (values: number[], q: number) => {
+    const sorted = [...values].toSorted((a, b) => a - b)
+    return sorted[Math.min(n - 1, Math.max(0, Math.floor(q * (n - 1))))]!
   }
+  const minX = n > 0 ? bound(xs, 0.02) : 0
+  const maxX = n > 0 ? bound(xs, 0.98) : 1
+  const minY = n > 0 ? bound(ys, 0.02) : 0
+  const maxY = n > 0 ? bound(ys, 0.98) : 1
   const span = Math.max(maxX - minX, maxY - minY, 0.0001)
   const scale = 0.94 / span
   const offsetX = 0.5 - ((minX + maxX) / 2) * scale
   const offsetY = 0.5 - ((minY + maxY) / 2) * scale
+  const fit = (value: number) => Math.round(Math.min(0.98, Math.max(0.02, value)) * 10000) / 10000
 
   return {
     totalNodes: graph.nodes.size,
@@ -361,8 +363,8 @@ export function buildDisplayGraph(graph: LoadedGraph, limit = 300): DisplayGraph
       label: row.node.label,
       degree: row.degree,
       community: row.node.community ?? -1,
-      x: Math.round((xs[index]! * scale + offsetX) * 10000) / 10000,
-      y: Math.round((ys[index]! * scale + offsetY) * 10000) / 10000,
+      x: fit(xs[index]! * scale + offsetX),
+      y: fit(ys[index]! * scale + offsetY),
     })),
     edges,
   }
