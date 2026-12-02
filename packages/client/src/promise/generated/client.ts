@@ -267,6 +267,8 @@ import type {
   GristMemoryForgetOutput,
   GristCodeMapGetInput,
   GristCodeMapGetOutput,
+  GristCodeMapGraphInput,
+  GristCodeMapGraphOutput,
   GristEnvironmentListInput,
   GristEnvironmentListOutput,
   GristEnvironmentCreateInput,
@@ -2255,6 +2257,18 @@ export function make(options: ClientOptions) {
             {
               method: "GET",
               path: `/api/grist/code-map`,
+              query: { location: input?.["location"] },
+              successStatus: 200,
+              declaredStatuses: [400, 401, 404],
+              empty: false,
+            },
+            requestOptions,
+          ),
+        graph: (input?: GristCodeMapGraphInput, requestOptions?: RequestOptions) =>
+          request<GristCodeMapGraphOutput>(
+            {
+              method: "GET",
+              path: `/api/grist/code-map/graph`,
               query: { location: input?.["location"] },
               successStatus: 200,
               declaredStatuses: [400, 401, 404],
