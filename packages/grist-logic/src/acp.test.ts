@@ -28,6 +28,7 @@ import readline from "node:readline"
 const mode = process.env.STUB_ACP_MODE ?? "basic"
 const recordDir = process.env.STUB_ACP_RECORD_DIR ?? process.cwd()
 const record = (name, value) => fs.writeFileSync(path.join(recordDir, name), value)
+record("argv.json", JSON.stringify(process.argv.slice(2)))
 const send = (message) => process.stdout.write(JSON.stringify(message) + "\\n")
 let authenticatedWith = ""
 let pendingPrompt
@@ -254,6 +255,21 @@ describe("runAntigravityActor", () => {
       antigravity: { systemPrompt: { append: "HANDOFF MARKER: do not retry the guess" } },
     })
     expect(fs.readFileSync(path.join(dir, "prompt.txt"), "utf8")).toBe("the ask")
+  })
+
+  test("spawns `agy acp --dangerously-skip-permissions`: without it the client's cancelled permission answers leave the agent unable to write", async () => {
+    const { dir, stub, env } = stubSetup("antigravity")
+    const run = await runAntigravityActor({
+      adapter: { ...BASE, driver: "antigravity", command: stub },
+      prompt: "the ask",
+      directory: dir,
+      env,
+    })
+    expect(run.status).toBe("succeeded")
+    expect(JSON.parse(fs.readFileSync(path.join(dir, "argv.json"), "utf8"))).toEqual([
+      "acp",
+      "--dangerously-skip-permissions",
+    ])
   })
 
   test("an agent that does not advertise the append capability gets the instructions as a prompt prefix", async () => {

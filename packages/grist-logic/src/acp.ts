@@ -438,6 +438,20 @@ function antigravitySessionMeta(
  * The handoff packet rides the `_meta` system-prompt channel the
  * agent advertises (above), with the prompt prefix as the fallback
  * for an agent that does not advertise it.
+ *
+ * The spawn carries `--dangerously-skip-permissions` (agy's own
+ * flag, the posture of its interactive Auto mode). Without it the
+ * run cannot work: this client answers every
+ * `session/request_permission` with the protocol's cancelled
+ * outcome, so an agent that asks before editing is refused every
+ * write, ends its turn anyway, and reports success for work it
+ * never landed (observed live 2026-12-01: run succeeded, zero
+ * edits, Grist's recheck failed the grade). The flag is scoped to
+ * this driver — the generic ACP runner's never-approve posture is
+ * unchanged — and it matches the write access the other drivers
+ * run with in a directory the user pointed Grist at (Codex's
+ * workspace-write sandbox). The grading recheck remains the net:
+ * an agent that edits badly still fails, it just gets to edit.
  */
 export async function runAntigravityActor(input: {
   adapter: AgentAdapter
@@ -450,7 +464,7 @@ export async function runAntigravityActor(input: {
 }): Promise<AntigravityActorRun> {
   const command = input.adapter.command ?? "agy"
   return runAcpSession({
-    argv: [command, "acp"],
+    argv: [command, "acp", "--dangerously-skip-permissions"],
     label: command,
     directory: input.directory,
     prompt: input.prompt,
