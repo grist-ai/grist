@@ -12,6 +12,7 @@ import { EnvironmentRegistry } from "@opencode/core/environment/registry"
 import { EnvironmentCheckpoint } from "@opencode/core/environment/checkpoint"
 import { InvalidRequestError } from "@opencode/protocol/errors"
 import {
+  buildDisplayGraph,
   createFileStore,
   createGraphifyProvider,
   executeActorRun,
@@ -510,6 +511,31 @@ export const GristHandler = HttpApiBuilder.group(Api, "server.grist", (handlers)
           ).pipe(Effect.catch(() => Effect.succeed(undefined)))
           if (!summary) return { available: false, detail: "Code map graph could not be read", nodes: 0, edges: 0, top: [] }
           return { available: true, detail: status.detail, ...summary }
+        }),
+      )
+      .handle("grist.codeMap.graph", () =>
+        Effect.gen(function* () {
+          const location = yield* Location.Service
+          const provider = createGraphifyProvider({ cwd: location.project.directory })
+          const status = yield* Effect.promise(() => provider.status())
+          if (!status.available || !status.graphPath)
+            return { available: false, detail: status.detail, totalNodes: 0, totalEdges: 0, communities: 0, nodes: [], edges: [] }
+          const display = yield* Effect.tryPromise(() =>
+            readFile(status.graphPath!, "utf8").then((raw) =>
+              buildDisplayGraph(loadGraphifyDocument(JSON.parse(raw) as Parameters<typeof loadGraphifyDocument>[0])),
+            ),
+          ).pipe(Effect.catch(() => Effect.succeed(undefined)))
+          if (!display)
+            return {
+              available: false,
+              detail: "Code map graph could not be read",
+              totalNodes: 0,
+              totalEdges: 0,
+              communities: 0,
+              nodes: [],
+              edges: [],
+            }
+          return { available: true, detail: status.detail, ...display }
         }),
       )
   }),
