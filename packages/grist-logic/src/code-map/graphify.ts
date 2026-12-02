@@ -317,7 +317,6 @@ export function buildDisplayGraph(graph: LoadedGraph, limit = 300): DisplayGraph
       for (const [a, b] of pairs) {
         const dx = xs[a]! - xs[b]!
         const dy = ys[a]! - ys[b]!
-        const dist = Math.max(Math.hypot(dx, dy), 0.0001)
         const fx = dx * 0.9
         const fy = dy * 0.9
         dispX[a] -= fx
