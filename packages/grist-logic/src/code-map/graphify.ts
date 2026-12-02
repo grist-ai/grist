@@ -38,6 +38,7 @@ export function loadGraphifyDocument(doc: GraphifyDocument): LoadedGraph {
       kind: asString(raw.kind) ?? asString(raw.type),
       sourceFile: asString(raw.source_file) ?? asString(raw.sourceFile) ?? asString(raw.file),
       fileType: asString(raw.file_type) ?? asString(raw.fileType),
+      community: typeof raw.community === "number" ? raw.community : undefined,
     })
   }
 
@@ -175,4 +176,186 @@ export function summarizeGraph(graph: LoadedGraph, limit = 8): GraphSummary {
     .toSorted((a, b) => b.degree - a.degree || a.label.localeCompare(b.label))
     .slice(0, limit)
   return { nodes: graph.nodes.size, edges: graph.edges.length, top }
+}
+
+export type DisplayGraphNode = {
+  id: string
+  label: string
+  degree: number
+  /** Graphify community id; -1 when the graph assigns none. */
+  community: number
+  /** Laid-out position, normalized to [0, 1] on both axes. */
+  x: number
+  y: number
+}
+
+export type DisplayGraph = {
+  totalNodes: number
+  totalEdges: number
+  /** Distinct communities in the whole graph. */
+  communities: number
+  nodes: DisplayGraphNode[]
+  edges: { source: string; target: string }[]
+}
+
+const DISPLAY_EDGE_CAP = 3000
+const LAYOUT_ITERATIONS = 120
+
+/**
+ * The bounded subgraph the code-map scene draws: the most-connected
+ * `limit` nodes (default 300), the edges among them, and a layout.
+ *
+ * Layout is deterministic — no randomness anywhere — so the same
+ * graph always serves the same picture (and renders stable snaps).
+ * Nodes start on golden-angle spirals around per-community centers,
+ * then relax under a bounded Fruchterman-Reingold pass (repulsion
+ * between every pair, attraction along edges, linear cooling), and
+ * the result is fit into the unit square.
+ */
+export function buildDisplayGraph(graph: LoadedGraph, limit = 300): DisplayGraph {
+  const ranked = [...graph.nodes.values()]
+    .map((node) => ({ node, degree: graph.adj.get(node.id)?.size ?? 0 }))
+    .toSorted((a, b) => b.degree - a.degree || a.node.label.localeCompare(b.node.label) || a.node.id.localeCompare(b.node.id))
+  const selected = ranked.slice(0, Math.max(0, limit))
+  const selectedIDs = new Set(selected.map((row) => row.node.id))
+
+  const seenPairs = new Set<string>()
+  const edges = graph.edges
+    .filter((edge) => selectedIDs.has(edge.source) && selectedIDs.has(edge.target) && edge.source !== edge.target)
+    .filter((edge) => {
+      const key = edge.source < edge.target ? `${edge.source} ${edge.target}` : `${edge.target} ${edge.source}`
+      if (seenPairs.has(key)) return false
+      seenPairs.add(key)
+      return true
+    })
+    .toSorted(
+      (a, b) =>
+        (graph.adj.get(b.source)?.size ?? 0) +
+          (graph.adj.get(b.target)?.size ?? 0) -
+          ((graph.adj.get(a.source)?.size ?? 0) + (graph.adj.get(a.target)?.size ?? 0)) ||
+        a.source.localeCompare(b.source) ||
+        a.target.localeCompare(b.target),
+    )
+    .slice(0, DISPLAY_EDGE_CAP)
+    .map((edge) => ({ source: edge.source, target: edge.target }))
+
+  const communities = new Set<number>()
+  for (const node of graph.nodes.values()) {
+    if (node.community !== undefined) communities.add(node.community)
+  }
+
+  // Group the selection by community; biggest groups get the most
+  // central spiral slots.
+  const groups = new Map<number, typeof selected>()
+  for (const row of selected) {
+    const key = row.node.community ?? -1
+    const group = groups.get(key)
+    if (group) group.push(row)
+    else groups.set(key, [row])
+  }
+  const orderedGroups = [...groups.entries()].toSorted(
+    (a, b) => b[1].length - a[1].length || a[1][0]!.node.label.localeCompare(b[1][0]!.node.label),
+  )
+
+  const golden = Math.PI * (3 - Math.sqrt(5))
+  const positions = new Map<string, { x: number; y: number }>()
+  orderedGroups.forEach(([, rows], groupIndex) => {
+    const centerAngle = groupIndex * golden
+    const centerRadius = orderedGroups.length <= 1 ? 0 : 0.34 * Math.sqrt((groupIndex + 0.5) / orderedGroups.length)
+    const cx = 0.5 + centerRadius * Math.cos(centerAngle)
+    const cy = 0.5 + centerRadius * Math.sin(centerAngle)
+    const spread = 0.045 + 0.02 * Math.sqrt(rows.length)
+    rows.forEach((row, index) => {
+      const angle = index * golden
+      const radius = spread * Math.sqrt((index + 0.5) / rows.length)
+      positions.set(row.node.id, { x: cx + radius * Math.cos(angle), y: cy + radius * Math.sin(angle) })
+    })
+  })
+
+  // Bounded force relaxation over the selection only. Displacements
+  // accumulate per iteration in selection order — fixed order, fixed
+  // iteration count, no RNG: the layout is a pure function of the graph.
+  const ids = selected.map((row) => row.node.id)
+  const indexOf = new Map(ids.map((id, index) => [id, index]))
+  const xs = ids.map((id) => positions.get(id)!.x)
+  const ys = ids.map((id) => positions.get(id)!.y)
+  const pairs = edges.flatMap((edge) => {
+    const a = indexOf.get(edge.source)
+    const b = indexOf.get(edge.target)
+    return a !== undefined && b !== undefined ? [[a, b] as const] : []
+  })
+  const n = ids.length
+  if (n > 1) {
+    const k = Math.sqrt(1 / n)
+    const dispX = new Array<number>(n).fill(0)
+    const dispY = new Array<number>(n).fill(0)
+    for (let iteration = 0; iteration < LAYOUT_ITERATIONS; iteration++) {
+      const temperature = 0.08 * (1 - iteration / LAYOUT_ITERATIONS) + 0.004
+      dispX.fill(0)
+      dispY.fill(0)
+      for (let i = 0; i < n; i++) {
+        for (let j = i + 1; j < n; j++) {
+          const dx = xs[i]! - xs[j]!
+          const dy = ys[i]! - ys[j]!
+          const dist = Math.max(Math.hypot(dx, dy), 0.0001)
+          const force = (k * k) / dist
+          const fx = (dx / dist) * force
+          const fy = (dy / dist) * force
+          dispX[i] += fx
+          dispY[i] += fy
+          dispX[j] -= fx
+          dispY[j] -= fy
+        }
+      }
+      for (const [a, b] of pairs) {
+        const dx = xs[a]! - xs[b]!
+        const dy = ys[a]! - ys[b]!
+        const dist = Math.max(Math.hypot(dx, dy), 0.0001)
+        const force = (dist * dist) / k
+        const fx = (dx / dist) * force
+        const fy = (dy / dist) * force
+        dispX[a] -= fx
+        dispY[a] -= fy
+        dispX[b] += fx
+        dispY[b] += fy
+      }
+      for (let i = 0; i < n; i++) {
+        const len = Math.max(Math.hypot(dispX[i]!, dispY[i]!), 0.0001)
+        const step = Math.min(len, temperature)
+        xs[i] += (dispX[i]! / len) * step
+        ys[i] += (dispY[i]! / len) * step
+      }
+    }
+  }
+
+  // Fit into [0.03, 0.97] with one uniform scale, centered.
+  let minX = Infinity
+  let maxX = -Infinity
+  let minY = Infinity
+  let maxY = -Infinity
+  for (let i = 0; i < n; i++) {
+    minX = Math.min(minX, xs[i]!)
+    maxX = Math.max(maxX, xs[i]!)
+    minY = Math.min(minY, ys[i]!)
+    maxY = Math.max(maxY, ys[i]!)
+  }
+  const span = Math.max(maxX - minX, maxY - minY, 0.0001)
+  const scale = 0.94 / span
+  const offsetX = 0.5 - ((minX + maxX) / 2) * scale
+  const offsetY = 0.5 - ((minY + maxY) / 2) * scale
+
+  return {
+    totalNodes: graph.nodes.size,
+    totalEdges: graph.edges.length,
+    communities: communities.size,
+    nodes: selected.map((row, index) => ({
+      id: row.node.id,
+      label: row.node.label,
+      degree: row.degree,
+      community: row.node.community ?? -1,
+      x: Math.round((xs[index]! * scale + offsetX) * 10000) / 10000,
+      y: Math.round((ys[index]! * scale + offsetY) * 10000) / 10000,
+    })),
+    edges,
+  }
 }

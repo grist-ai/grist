@@ -100,3 +100,69 @@ describe("summarizeGraph", () => {
     expect(degrees).toEqual([...degrees].toSorted((a, b) => b - a))
   })
 })
+
+describe("buildDisplayGraph", () => {
+  // Two communities around two hubs, plus a low-degree tail node in a
+  // third community that a tight limit must cut.
+  const doc = {
+    directed: false,
+    nodes: [
+      { id: "hub:a", label: "hubA", community: 1 },
+      { id: "hub:b", label: "hubB", community: 2 },
+      { id: "a:1", label: "a1", community: 1 },
+      { id: "a:2", label: "a2", community: 1 },
+      { id: "b:1", label: "b1", community: 2 },
+      { id: "b:2", label: "b2", community: 2 },
+      { id: "tail", label: "tail", community: 3 },
+    ],
+    links: [
+      { source: "hub:a", target: "a:1", relation: "calls" },
+      { source: "hub:a", target: "a:2", relation: "calls" },
+      { source: "hub:a", target: "hub:b", relation: "calls" },
+      { source: "hub:b", target: "b:1", relation: "calls" },
+      { source: "hub:b", target: "b:2", relation: "calls" },
+      { source: "a:1", target: "tail", relation: "calls" },
+    ],
+  }
+
+  test("loader captures community ids", () => {
+    const graph = loadGraphifyDocument(doc as never)
+    expect(graph.nodes.get("hub:a")?.community).toBe(1)
+    expect(graph.nodes.get("tail")?.community).toBe(3)
+  })
+
+  test("selects the most-connected nodes up to the limit, landmarks first", async () => {
+    const { buildDisplayGraph } = await import("./graphify.js")
+    const display = buildDisplayGraph(loadGraphifyDocument(doc as never), 4)
+    expect(display.nodes.length).toBe(4)
+    expect(display.nodes[0]!.id).toBe("hub:a")
+    expect(display.nodes.map((node) => node.id)).not.toContain("tail")
+    expect(display.totalNodes).toBe(7)
+    expect(display.totalEdges).toBe(6)
+    expect(display.communities).toBe(3)
+  })
+
+  test("edges stay inside the selection and positions land in the unit square", async () => {
+    const { buildDisplayGraph } = await import("./graphify.js")
+    const display = buildDisplayGraph(loadGraphifyDocument(doc as never), 4)
+    const ids = new Set(display.nodes.map((node) => node.id))
+    for (const edge of display.edges) {
+      expect(ids.has(edge.source)).toBe(true)
+      expect(ids.has(edge.target)).toBe(true)
+    }
+    for (const node of display.nodes) {
+      expect(Number.isFinite(node.x)).toBe(true)
+      expect(Number.isFinite(node.y)).toBe(true)
+      expect(node.x).toBeGreaterThanOrEqual(0)
+      expect(node.x).toBeLessThanOrEqual(1)
+      expect(node.y).toBeGreaterThanOrEqual(0)
+      expect(node.y).toBeLessThanOrEqual(1)
+    }
+  })
+
+  test("layout is deterministic", async () => {
+    const { buildDisplayGraph } = await import("./graphify.js")
+    const graph = loadGraphifyDocument(doc as never)
+    expect(buildDisplayGraph(graph)).toEqual(buildDisplayGraph(graph))
+  })
+})
