@@ -82,6 +82,24 @@ export const GristConversationList = Schema.Struct({
   conversations: Schema.Array(Conversation.Info),
 }).annotate({ identifier: "Grist.ConversationList" })
 
+const ActorRunPayload = Schema.Struct({
+  actor: Schema.String,
+  message: Schema.String,
+  conversationID: optional(Schema.String),
+  title: optional(Schema.String),
+})
+
+export const GristActorRunResult = Schema.Struct({
+  sessionID: Schema.String,
+  conversationID: Schema.String,
+  actor: Schema.String,
+  driver: Schema.String,
+  status: Schema.Literals(["succeeded", "failed", "interrupted"]),
+  grade: Schema.Literals(["verified", "attested", "failed"]),
+  text: optional(Schema.String),
+  error: optional(Schema.String),
+}).annotate({ identifier: "Grist.ActorRunResult" })
+
 const ConversationCreatePayload = Schema.Struct({
   title: optional(Schema.String),
   createdBy: optional(Schema.String),
@@ -262,6 +280,23 @@ export const GristGroup = HttpApiGroup.make("server.grist")
           summary: "Restore environment checkpoint",
           description:
             "Restore an environment to a checkpoint: check out the checkpoint commit, restore the .grist state snapshot, and verify every file against the manifest hashes — a mismatch fails loudly. A worktree with changes that are not in the checkpoint is refused unless force is set; a deleted worktree is recreated. Restoring the local environment is best-effort and labeled in the result.",
+        }),
+      ),
+  )
+  .add(
+    HttpApiEndpoint.post("grist.actor.run", "/api/grist/actor-run", {
+      query: LocationQuery,
+      payload: ActorRunPayload,
+      success: GristActorRunResult,
+      error: InvalidRequestError,
+    })
+      .annotateMerge(locationQueryOpenApi)
+      .annotateMerge(
+        OpenApi.annotations({
+          identifier: "grist.actor.run",
+          summary: "Run an external actor",
+          description:
+            "Execute one external actor run (S-FAN0) in the requested location's project through the same spine the CLI's run --actor funnels through: team policy, handoff packet, the run itself on the actor's own login, outcome grading by re-running the repo's check, and recording as a settled session in the target conversation (a new one, titled from the message, when no conversationID is given). The call blocks until the run finishes, like the native prompt. Actor availability, registration and policy refusals are returned as request errors with the spine's own message.",
         }),
       ),
   )
