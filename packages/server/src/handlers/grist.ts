@@ -227,13 +227,22 @@ export const GristHandler = HttpApiBuilder.group(Api, "server.grist", (handlers)
           // One repair pass: a drafting reply the parser cannot read
           // is re-asked with the format stated harder before the
           // propose fails (seen live 2026-12-02, cheapest rung).
-          const first = parseFanoutProposal(yield* draft(fanoutProposalPrompt(ctx.payload.message, available)))
-          const subtasks =
-            first ?? parseFanoutProposal(yield* draft(fanoutProposalRepairPrompt(ctx.payload.message, available)))
-          if (!subtasks)
+          const firstText = yield* draft(fanoutProposalPrompt(ctx.payload.message, available))
+          const first = parseFanoutProposal(firstText)
+          const repairText = first ? "" : yield* draft(fanoutProposalRepairPrompt(ctx.payload.message, available))
+          const subtasks = first ?? parseFanoutProposal(repairText)
+          if (!subtasks) {
+            // Keep the raw replies in the server log: without them
+            // this failure is a black box (three unparseable drafts
+            // in a row on a real Mac, none reproducible on the VM).
+            console.error(
+              "[fanout-propose] unparseable drafting replies:",
+              JSON.stringify({ first: firstText.slice(0, 1000), repair: repairText.slice(0, 1000) }),
+            )
             return yield* new InvalidRequestError({
               message: "The drafting session did not return a usable split — try again, or rephrase the task",
             })
+          }
           return { conversationID: conversation.id, sessionID, subtasks }
         }),
       )
