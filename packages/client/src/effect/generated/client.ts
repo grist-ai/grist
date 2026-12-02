@@ -283,6 +283,8 @@ import type {
   GristEnvironmentCheckpointRestoreOutput,
   GristActorRunInput,
   GristActorRunOutput,
+  GristActorListInput,
+  GristActorListOutput,
   GristConversationListInput,
   GristConversationListOutput,
   GristConversationCreateInput,
@@ -1695,6 +1697,11 @@ const EndpointGristActorRun = (raw: RawClient["server.grist"]) => (input: GristA
     }).pipe(Effect.mapError(mapClientError)),
   )
 
+const EndpointGristActorList = (raw: RawClient["server.grist"]) => (input?: GristActorListInput) =>
+  preserveEffect<GristActorListOutput>()(
+    raw["grist.actor.list"]({ query: { location: input?.["location"] } }).pipe(Effect.mapError(mapClientError)),
+  )
+
 const EndpointGristConversationList = (raw: RawClient["server.grist"]) => (input?: GristConversationListInput) =>
   preserveEffect<GristConversationListOutput>()(
     raw["grist.conversation.list"]({ query: { location: input?.["location"] } }).pipe(Effect.mapError(mapClientError)),
@@ -1728,7 +1735,7 @@ const adaptGroupGrist = (raw: RawClient["server.grist"]) => ({
       restore: EndpointGristEnvironmentCheckpointRestore(raw),
     },
   },
-  actor: { run: EndpointGristActorRun(raw) },
+  actor: { run: EndpointGristActorRun(raw), list: EndpointGristActorList(raw) },
   conversation: {
     list: EndpointGristConversationList(raw),
     create: EndpointGristConversationCreate(raw),
