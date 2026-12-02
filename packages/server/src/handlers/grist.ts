@@ -16,9 +16,11 @@ import {
   createGraphifyProvider,
   executeActorRun,
   executeFanoutRun,
+  fanoutProposalPrompt,
   listAvailableActors,
   loadGraphifyDocument,
   memoryForConversation,
+  parseFanoutProposal,
   postedStream,
   summarizeGraph,
   type ActorSessionTransfer,
@@ -162,6 +164,71 @@ export const GristHandler = HttpApiBuilder.group(Api, "server.grist", (handlers)
             ...(result.text !== undefined ? { text: result.text } : {}),
             ...(result.error !== undefined ? { error: result.error } : {}),
           }
+        }),
+      )
+      .handle("grist.fanout.propose", (ctx) =>
+        Effect.gen(function* () {
+          const location = yield* Location.Service
+          const directory = location.project.directory
+          const actors = yield* Effect.promise(() => listAvailableActors(directory))
+          const available = actors.filter((actor) => actor.available).map((actor) => actor.name)
+          if (available.length === 0)
+            return yield* new InvalidRequestError({
+              message: "No actor is available on this machine — install an agent CLI (Codex, Cursor, Antigravity, …) before fanning out",
+            })
+          const conversation =
+            ctx.payload.conversationID !== undefined
+              ? yield* conversations
+                  .get(Conversation.ID.make(ctx.payload.conversationID))
+                  .pipe(
+                    Effect.flatMap((found) =>
+                      found && found.projectID === location.project.id
+                        ? Effect.succeed(found)
+                        : Effect.fail(
+                            new InvalidRequestError({ message: `Conversation not found: ${ctx.payload.conversationID}` }),
+                          ),
+                    ),
+                  )
+              : yield* conversations
+                  .create({
+                    projectID: location.project.id,
+                    title: ctx.payload.title ?? ctx.payload.message.split("\n")[0]?.slice(0, 80) ?? "Fan-out",
+                  })
+                  .pipe(Effect.mapError(conversationError))
+          // The draft is generated against the conversation's latest
+          // session when one exists (generate does not enter its
+          // history); a fresh conversation gets a session of its own,
+          // which the subtask sessions then join.
+          const existing = conversation.sessionIDs.at(-1)
+          const sessionID = existing
+            ? existing
+            : (yield* sessionService
+                .create({
+                  location: { directory: AbsolutePath.make(directory) },
+                  conversationID: conversation.id,
+                  title: "Fan-out split",
+                })
+                .pipe(
+                  Effect.mapError(
+                    () => new InvalidRequestError({ message: "Could not create a session to draft the split" }),
+                  ),
+                )).id
+          const text = yield* sessionService
+            .generate({ sessionID, prompt: fanoutProposalPrompt(ctx.payload.message, available) })
+            .pipe(
+              Effect.mapError(
+                (error) =>
+                  new InvalidRequestError({
+                    message: `The drafting session failed: ${error instanceof Error ? error.message : "unknown error"}`,
+                  }),
+              ),
+            )
+          const subtasks = parseFanoutProposal(text)
+          if (!subtasks)
+            return yield* new InvalidRequestError({
+              message: "The drafting session did not return a usable split — try again, or rephrase the task",
+            })
+          return { conversationID: conversation.id, sessionID, subtasks }
         }),
       )
       .handle("grist.fanout.run", (ctx) =>
