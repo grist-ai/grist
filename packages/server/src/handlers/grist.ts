@@ -15,6 +15,7 @@ import {
   createFileStore,
   createGraphifyProvider,
   executeActorRun,
+  listAvailableActors,
   loadGraphifyDocument,
   memoryForConversation,
   postedStream,
@@ -38,6 +39,16 @@ export const GristHandler = HttpApiBuilder.group(Api, "server.grist", (handlers)
     const checkpoints = yield* EnvironmentCheckpoint.Service
     const conversations = yield* ConversationRegistry.Service
     return handlers
+      .handle("grist.actor.list", () =>
+        Effect.gen(function* () {
+          const location = yield* Location.Service
+          // The picker's read model (S-FAN1): registrations and
+          // built-ins for this location's project, each with its
+          // presence-only availability on this machine.
+          const actors = yield* Effect.promise(() => listAvailableActors(location.project.directory))
+          return { actors }
+        }),
+      )
       .handle("grist.actor.run", (ctx) =>
         Effect.gen(function* () {
           const location = yield* Location.Service
