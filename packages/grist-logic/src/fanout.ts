@@ -413,6 +413,7 @@ export function formatFanoutSummary(settled: {
  * tolerant of where in the reply the block sits.
  */
 export function fanoutProposalPrompt(message: string, actors: readonly string[]): string {
+  const exampleActor = actors[0] ?? "codex"
   return [
     "Split the following task into 2 to 5 independent subtasks that different coding agents can execute in parallel, each in its own copy of this repository. Subtasks must not depend on each other's output. For each subtask give a short title, the complete self-contained instruction the agent should receive, and which actor should run it.",
     actors.length > 0 ? `Available actors: ${actors.join(", ")}.` : "No actor list was provided; use the actor name \"codex\" for every subtask.",
@@ -420,15 +421,82 @@ export function fanoutProposalPrompt(message: string, actors: readonly string[])
     "```json",
     "{\"subtasks\": [{\"title\": \"...\", \"message\": \"...\", \"actor\": \"...\"}]}",
     "```",
+    "Example of a correct reply:",
+    "```json",
+    `{"subtasks": [{"title": "Implement the parser", "message": "Implement the parser in parser.ts so its tests pass. Do not modify the tests.", "actor": "${exampleActor}"}, {"title": "Write the docs", "message": "Document the public API in README.md with one example per function.", "actor": "${exampleActor}"}]}`,
+    "```",
     "",
     "Task:",
     message,
   ].join("\n")
 }
 
+/**
+ * The repair pass for a drafting reply the parser could not read:
+ * the same ask, stated harder, after a real drafting model wrapped
+ * its split in prose (seen live 2026-12-02 — the first-pass prompt
+ * alone was not enough for the cheapest rung).
+ */
+export function fanoutProposalRepairPrompt(message: string, actors: readonly string[]): string {
+  return [
+    "Your previous reply could not be read as a task split. Reply again with ONLY the fenced json block, no prose before or after it, no explanation.",
+    fanoutProposalPrompt(message, actors),
+  ].join("\n")
+}
+
 export function parseFanoutProposal(text: string): FanoutSubtaskInput[] | undefined {
-  const fenced = /```(?:json)?\s*([\s\S]*?)```/.exec(text)
-  const raw = fenced ? fenced[1]! : text
+  for (const candidate of proposalCandidates(text)) {
+    const subtasks = parseFanoutSubtasks(candidate)
+    if (subtasks) return subtasks
+  }
+  return undefined
+}
+
+/**
+ * Candidate JSON texts in the reply, most-instructed first: every
+ * fenced block, then every balanced object that mentions subtasks,
+ * so a reply that wraps bare JSON in prose still drafts. The shape
+ * check itself stays strict; only the extraction is lenient.
+ */
+function* proposalCandidates(text: string): Generator<string> {
+  for (const match of text.matchAll(/```(?:json)?\s*([\s\S]*?)```/g)) yield match[1]!
+  let from = 0
+  while (from < text.length) {
+    const start = text.indexOf("{", from)
+    if (start === -1) return
+    const end = balancedObjectEnd(text, start)
+    if (end !== -1) {
+      const slice = text.slice(start, end + 1)
+      if (slice.includes("\"subtasks\"")) yield slice
+    }
+    from = start + 1
+  }
+}
+
+/** Index of the brace that closes the object opening at `start`, string-aware; -1 when it never closes. */
+function balancedObjectEnd(text: string, start: number): number {
+  let depth = 0
+  let inString = false
+  let escaped = false
+  for (let i = start; i < text.length; i++) {
+    const ch = text[i]!
+    if (inString) {
+      if (escaped) escaped = false
+      else if (ch === "\\") escaped = true
+      else if (ch === "\"") inString = false
+      continue
+    }
+    if (ch === "\"") inString = true
+    else if (ch === "{") depth++
+    else if (ch === "}") {
+      depth--
+      if (depth === 0) return i
+    }
+  }
+  return -1
+}
+
+function parseFanoutSubtasks(raw: string): FanoutSubtaskInput[] | undefined {
   let parsed: unknown
   try {
     parsed = JSON.parse(raw.trim())

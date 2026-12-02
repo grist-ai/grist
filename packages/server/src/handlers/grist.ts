@@ -18,6 +18,7 @@ import {
   executeActorRun,
   executeFanoutRun,
   fanoutProposalPrompt,
+  fanoutProposalRepairPrompt,
   listAvailableActors,
   loadGraphifyDocument,
   memoryForConversation,
@@ -214,9 +215,8 @@ export const GristHandler = HttpApiBuilder.group(Api, "server.grist", (handlers)
                     () => new InvalidRequestError({ message: "Could not create a session to draft the split" }),
                   ),
                 )).id
-          const text = yield* sessionService
-            .generate({ sessionID, prompt: fanoutProposalPrompt(ctx.payload.message, available) })
-            .pipe(
+          const draft = (prompt: string) =>
+            sessionService.generate({ sessionID, prompt }).pipe(
               Effect.mapError(
                 (error) =>
                   new InvalidRequestError({
@@ -224,7 +224,12 @@ export const GristHandler = HttpApiBuilder.group(Api, "server.grist", (handlers)
                   }),
               ),
             )
-          const subtasks = parseFanoutProposal(text)
+          // One repair pass: a drafting reply the parser cannot read
+          // is re-asked with the format stated harder before the
+          // propose fails (seen live 2026-12-02, cheapest rung).
+          const first = parseFanoutProposal(yield* draft(fanoutProposalPrompt(ctx.payload.message, available)))
+          const subtasks =
+            first ?? parseFanoutProposal(yield* draft(fanoutProposalRepairPrompt(ctx.payload.message, available)))
           if (!subtasks)
             return yield* new InvalidRequestError({
               message: "The drafting session did not return a usable split — try again, or rephrase the task",

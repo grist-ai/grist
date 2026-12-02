@@ -281,4 +281,23 @@ describe("parseFanoutProposal", () => {
     expect(parseFanoutProposal("no json here")).toBeUndefined()
     expect(parseFanoutProposal(JSON.stringify({ subtasks: [{ title: "A", message: "B", actor: "codex" }] }))).toBeUndefined()
   })
+
+  test("reads a split wrapped in prose or sitting behind another fenced block", () => {
+    const split = {
+      subtasks: [
+        { title: "API", message: "Build the API", actor: "codex" },
+        { title: "UI", message: "Build the UI", actor: "cursor" },
+      ],
+    }
+    // Bare JSON between prose paragraphs (the live 2026-12-02 failure shape).
+    const prose = ["Sure, here is how I would split it:", JSON.stringify(split), "Let me know if that works."].join("\n\n")
+    expect(parseFanoutProposal(prose)).toEqual(split.subtasks)
+    // A fenced code block first, the split's fenced block second.
+    const twoBlocks = ["```ts", "const x = 1", "```", "```json", JSON.stringify(split), "```"].join("\n")
+    expect(parseFanoutProposal(twoBlocks)).toEqual(split.subtasks)
+    // Wrong keys stay refused even when the JSON itself is clean.
+    expect(
+      parseFanoutProposal(JSON.stringify({ tasks: [{ name: "A", prompt: "B", agent: "codex" }, { name: "C", prompt: "D", agent: "codex" }] })),
+    ).toBeUndefined()
+  })
 })
