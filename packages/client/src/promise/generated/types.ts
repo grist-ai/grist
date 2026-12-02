@@ -344,6 +344,16 @@ export type GristActorRunResult = {
   error?: string
 }
 
+export type GristActor = {
+  name: string
+  driver: string
+  tier: string
+  costClass: string
+  builtin: boolean
+  command?: string
+  available: boolean
+}
+
 export type ConversationStatus = "active" | "done" | "archived"
 
 export type WebSearchID = string
@@ -953,6 +963,8 @@ export type EnvironmentCheckpoint = {
   stateFiles: Array<EnvironmentCheckpointStateFile>
   time: { created: number }
 }
+
+export type GristActorList = { actors: Array<GristActor> }
 
 export type ConversationInfo = {
   id: ConversationID
@@ -7155,6 +7167,12 @@ export type GristActorRunInput = {
 }
 
 export type GristActorRunOutput = GristActorRunResult
+
+export type GristActorListInput = {
+  readonly location?: { readonly location?: { readonly directory?: string | undefined } | undefined }["location"]
+}
+
+export type GristActorListOutput = GristActorList
 
 export type GristConversationListInput = {
   readonly location?: { readonly location?: { readonly directory?: string | undefined } | undefined }["location"]

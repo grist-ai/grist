@@ -2348,6 +2348,20 @@ export type GristActorRunOutput = {
 }
 export type GristActorRunOperation<E = never> = (input: GristActorRunInput) => Effect.Effect<GristActorRunOutput, E>
 
+export type GristActorListInput = { readonly location?: { readonly directory?: string | undefined } | undefined }
+export type GristActorListOutput = {
+  readonly actors: ReadonlyArray<{
+    readonly name: string
+    readonly driver: string
+    readonly tier: string
+    readonly costClass: string
+    readonly builtin: boolean
+    readonly command?: string | undefined
+    readonly available: boolean
+  }>
+}
+export type GristActorListOperation<E = never> = (input?: GristActorListInput) => Effect.Effect<GristActorListOutput, E>
+
 export type GristConversationListInput = { readonly location?: { readonly directory?: string | undefined } | undefined }
 export type GristConversationListOutput = { readonly conversations: ReadonlyArray<Conversation.Info> }
 export type GristConversationListOperation<E = never> = (
@@ -2410,7 +2424,7 @@ export interface GristApi<E = never> {
       readonly restore: GristEnvironmentCheckpointRestoreOperation<E>
     }
   }
-  readonly actor: { readonly run: GristActorRunOperation<E> }
+  readonly actor: { readonly run: GristActorRunOperation<E>; readonly list: GristActorListOperation<E> }
   readonly conversation: {
     readonly list: GristConversationListOperation<E>
     readonly create: GristConversationCreateOperation<E>

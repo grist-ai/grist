@@ -100,6 +100,26 @@ export const GristActorRunResult = Schema.Struct({
   error: optional(Schema.String),
 }).annotate({ identifier: "Grist.ActorRunResult" })
 
+/**
+ * One actor the app can offer for a location (S-FAN1): a registration
+ * or a built-in, with whether it can actually run on this machine
+ * right now. Availability is presence-only — an installed CLI says
+ * nothing about whether it is logged in.
+ */
+export const GristActor = Schema.Struct({
+  name: Schema.String,
+  driver: Schema.String,
+  tier: Schema.String,
+  costClass: Schema.String,
+  builtin: Schema.Boolean,
+  command: optional(Schema.String),
+  available: Schema.Boolean,
+}).annotate({ identifier: "Grist.Actor" })
+
+export const GristActorList = Schema.Struct({
+  actors: Schema.Array(GristActor),
+}).annotate({ identifier: "Grist.ActorList" })
+
 const ConversationCreatePayload = Schema.Struct({
   title: optional(Schema.String),
   createdBy: optional(Schema.String),
@@ -297,6 +317,21 @@ export const GristGroup = HttpApiGroup.make("server.grist")
           summary: "Run an external actor",
           description:
             "Execute one external actor run (S-FAN0) in the requested location's project through the same spine the CLI's run --actor funnels through: team policy, handoff packet, the run itself on the actor's own login, outcome grading by re-running the repo's check, and recording as a settled session in the target conversation (a new one, titled from the message, when no conversationID is given). The call blocks until the run finishes, like the native prompt. Actor availability, registration and policy refusals are returned as request errors with the spine's own message.",
+        }),
+      ),
+  )
+  .add(
+    HttpApiEndpoint.get("grist.actor.list", "/api/grist/actors", {
+      query: LocationQuery,
+      success: GristActorList,
+    })
+      .annotateMerge(locationQueryOpenApi)
+      .annotateMerge(
+        OpenApi.annotations({
+          identifier: "grist.actor.list",
+          summary: "List available actors",
+          description:
+            "Every actor a run could name in the requested location (S-FAN1): the registrations (team sync journal first, then the materialized definition files — the CLI actors list composition) followed by the built-in Tier 1 actors they do not shadow, each with its availability on this machine. Uninstalled built-ins are included with available: false and the missing command named, so the app can show them greyed instead of failing a run to discover it.",
         }),
       ),
   )
