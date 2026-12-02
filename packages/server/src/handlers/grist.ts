@@ -1,6 +1,10 @@
 import { Location } from "@opencode/core/location"
 import { Session } from "@opencode/core/session"
+import { SessionTransfer } from "@opencode/core/session/transfer"
+import { AbsolutePath } from "@opencode/core/schema"
 import { SessionID } from "@opencode/schema/session-id"
+import { SessionMessage } from "@opencode/schema/session-message"
+import { Conversation } from "@opencode/schema/conversation"
 import { CheckpointID } from "@opencode/schema/environment-id"
 import { Project } from "@opencode/core/project"
 import { ConversationRegistry } from "@opencode/core/conversation/registry"
@@ -10,12 +14,13 @@ import { InvalidRequestError } from "@opencode/protocol/errors"
 import {
   createFileStore,
   createGraphifyProvider,
+  executeActorRun,
   loadGraphifyDocument,
   memoryForConversation,
   postedStream,
   summarizeGraph,
 } from "@grist-ai/logic"
-import { Effect } from "effect"
+import { Effect, Schema } from "effect"
 import { HttpApiBuilder, HttpApiSchema } from "effect/http-api"
 import { readFile } from "node:fs/promises"
 import { Api } from "../api"
@@ -28,10 +33,124 @@ import { Api } from "../api"
 export const GristHandler = HttpApiBuilder.group(Api, "server.grist", (handlers) =>
   Effect.gen(function* () {
     const sessionService = yield* Session.Service
+    const transfer = yield* SessionTransfer.Service
     const environments = yield* EnvironmentRegistry.Service
     const checkpoints = yield* EnvironmentCheckpoint.Service
     const conversations = yield* ConversationRegistry.Service
     return handlers
+      .handle("grist.actor.run", (ctx) =>
+        Effect.gen(function* () {
+          const location = yield* Location.Service
+          const directory = location.project.directory
+          // The spine is promise-based (it spawns processes); the
+          // host hooks it needs from this server are Effects, bridged
+          // through the request's own context so they run with the
+          // same services and location as this handler.
+          const run = Effect.runPromiseWith(yield* Effect.context())
+          const result = yield* Effect.tryPromise({
+            try: () =>
+              executeActorRun({
+                directory,
+                actor: ctx.payload.actor,
+                message: ctx.payload.message,
+                ...(ctx.payload.conversationID !== undefined ? { conversationID: ctx.payload.conversationID } : {}),
+                ...(ctx.payload.title !== undefined ? { title: ctx.payload.title } : {}),
+                newSessionID: () => SessionID.create(),
+                newMessageID: () => SessionMessage.ID.create(),
+                host: {
+                  projectID: location.project.id,
+                  recordDirectory: directory,
+                  resolveConversation: ({ conversationID, title }) =>
+                    run(
+                      Effect.gen(function* () {
+                        if (conversationID !== undefined) {
+                          const found = yield* conversations.get(Conversation.ID.make(conversationID))
+                          if (!found || found.projectID !== location.project.id)
+                            return { error: `Conversation not found: ${conversationID}` }
+                          return { id: found.id, title: found.title }
+                        }
+                        const created = yield* conversations
+                          .create({ projectID: location.project.id, title })
+                          .pipe(Effect.mapError(conversationError))
+                        return { id: created.id, title: created.title }
+                      }).pipe(
+                        Effect.catch((error) =>
+                          Effect.succeed({
+                            error: error instanceof InvalidRequestError ? error.message : "Conversation could not be resolved",
+                          }),
+                        ),
+                      ),
+                    ),
+                  conversationView: (conversationID) =>
+                    run(
+                      Effect.gen(function* () {
+                        const conversation = yield* conversations.get(Conversation.ID.make(conversationID))
+                        if (!conversation) return undefined
+                        const sessions = yield* Effect.forEach(conversation.sessionIDs, (sessionID) =>
+                          Effect.gen(function* () {
+                            const messages = yield* conversations.messages({ sessionID })
+                            const info = yield* Effect.option(sessionService.get(sessionID))
+                            const actorValue = info._tag === "Some" ? info.value.metadata?.actor : undefined
+                            const gradeValue = info._tag === "Some" ? info.value.metadata?.outcome_grade : undefined
+                            return {
+                              sessionID,
+                              actor: typeof actorValue === "string" && actorValue ? actorValue : undefined,
+                              outcomeGrade: (["verified", "attested", "failed"] as const).find(
+                                (grade) => grade === gradeValue,
+                              ),
+                              messages,
+                            }
+                          }),
+                        )
+                        const store = createFileStore({ cwd: directory })
+                        const records = yield* Effect.promise(() => store.list!())
+                        return {
+                          stream: postedStream(sessions),
+                          memory: memoryForConversation(records, conversation.sessionIDs),
+                        }
+                      }).pipe(Effect.catch(() => Effect.succeed(undefined))),
+                    ),
+                },
+              }),
+            catch: (error) =>
+              new InvalidRequestError({
+                message: error instanceof Error ? error.message : "Actor run failed",
+              }),
+          })
+          if (result.kind === "error") return yield* new InvalidRequestError({ message: result.message })
+          // Record the settled transcript through the same transfer
+          // service the import endpoint uses; the run is not recorded
+          // until this lands, exactly as on the CLI surface.
+          const data = yield* Schema.decodeUnknownEffect(SessionTransfer.Data)(result.transfer).pipe(
+            Effect.mapError(
+              () => new InvalidRequestError({ message: "Could not record the actor run as a session" }),
+            ),
+          )
+          yield* transfer
+            .import({
+              data: { info: data.info, messages: data.messages },
+              location: { directory: AbsolutePath.make(directory) },
+            })
+            .pipe(
+              Effect.mapError(
+                (error) =>
+                  new InvalidRequestError({
+                    message: `Could not record the actor run as a session: ${error instanceof Error ? error.message : "unknown error"}`,
+                  }),
+              ),
+            )
+          return {
+            sessionID: result.sessionID,
+            conversationID: result.conversationID,
+            actor: result.actor,
+            driver: result.driver,
+            status: result.status,
+            grade: result.grade,
+            ...(result.text !== undefined ? { text: result.text } : {}),
+            ...(result.error !== undefined ? { error: result.error } : {}),
+          }
+        }),
+      )
       .handle("grist.conversation.list", () =>
         Effect.gen(function* () {
           const location = yield* Location.Service
