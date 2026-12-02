@@ -2362,6 +2362,36 @@ export type GristActorListOutput = {
 }
 export type GristActorListOperation<E = never> = (input?: GristActorListInput) => Effect.Effect<GristActorListOutput, E>
 
+export type GristFanoutRunInput = {
+  readonly location?: { readonly directory?: string | undefined } | undefined
+  readonly message: string
+  readonly conversationID?: string | undefined
+  readonly title?: string | undefined
+  readonly subtasks: ReadonlyArray<{ readonly title: string; readonly message: string; readonly actor: string }>
+}
+export type GristFanoutRunOutput = {
+  readonly fanoutID: string
+  readonly conversationID: string
+  readonly status: "succeeded" | "partial" | "failed"
+  readonly subtasks: ReadonlyArray<{
+    readonly index: number
+    readonly title: string
+    readonly actor: string
+    readonly driver?: string | undefined
+    readonly branch: string
+    readonly sessionID?: string | undefined
+    readonly status: "succeeded" | "failed" | "interrupted" | "refused"
+    readonly grade?: "verified" | "attested" | "failed" | undefined
+    readonly landed: boolean
+    readonly heldReason?: string | undefined
+    readonly text?: string | undefined
+    readonly error?: string | undefined
+    readonly startedAt: number
+    readonly endedAt: number
+  }>
+}
+export type GristFanoutRunOperation<E = never> = (input: GristFanoutRunInput) => Effect.Effect<GristFanoutRunOutput, E>
+
 export type GristConversationListInput = { readonly location?: { readonly directory?: string | undefined } | undefined }
 export type GristConversationListOutput = { readonly conversations: ReadonlyArray<Conversation.Info> }
 export type GristConversationListOperation<E = never> = (
@@ -2425,6 +2455,7 @@ export interface GristApi<E = never> {
     }
   }
   readonly actor: { readonly run: GristActorRunOperation<E>; readonly list: GristActorListOperation<E> }
+  readonly fanout: { readonly run: GristFanoutRunOperation<E> }
   readonly conversation: {
     readonly list: GristConversationListOperation<E>
     readonly create: GristConversationCreateOperation<E>

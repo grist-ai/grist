@@ -283,6 +283,8 @@ import type {
   GristActorRunOutput,
   GristActorListInput,
   GristActorListOutput,
+  GristFanoutRunInput,
+  GristFanoutRunOutput,
   GristConversationListInput,
   GristConversationListOutput,
   GristConversationCreateInput,
@@ -2364,6 +2366,26 @@ export function make(options: ClientOptions) {
               method: "GET",
               path: `/api/grist/actors`,
               query: { location: input?.["location"] },
+              successStatus: 200,
+              declaredStatuses: [400, 401, 404],
+              empty: false,
+            },
+            requestOptions,
+          ),
+      },
+      fanout: {
+        run: (input: GristFanoutRunInput, requestOptions?: RequestOptions) =>
+          request<GristFanoutRunOutput>(
+            {
+              method: "POST",
+              path: `/api/grist/fanout-run`,
+              query: { location: input["location"] },
+              body: {
+                message: input["message"],
+                conversationID: input["conversationID"],
+                title: input["title"],
+                subtasks: input["subtasks"],
+              },
               successStatus: 200,
               declaredStatuses: [400, 401, 404],
               empty: false,
