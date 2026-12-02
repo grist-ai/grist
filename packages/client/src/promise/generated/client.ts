@@ -279,6 +279,8 @@ import type {
   GristEnvironmentCheckpointListOutput,
   GristEnvironmentCheckpointRestoreInput,
   GristEnvironmentCheckpointRestoreOutput,
+  GristActorRunInput,
+  GristActorRunOutput,
   GristConversationListInput,
   GristConversationListOutput,
   GristConversationCreateInput,
@@ -2334,6 +2336,26 @@ export function make(options: ClientOptions) {
               requestOptions,
             ),
         },
+      },
+      actor: {
+        run: (input: GristActorRunInput, requestOptions?: RequestOptions) =>
+          request<GristActorRunOutput>(
+            {
+              method: "POST",
+              path: `/api/grist/actor-run`,
+              query: { location: input["location"] },
+              body: {
+                actor: input["actor"],
+                message: input["message"],
+                conversationID: input["conversationID"],
+                title: input["title"],
+              },
+              successStatus: 200,
+              declaredStatuses: [400, 401, 404],
+              empty: false,
+            },
+            requestOptions,
+          ),
       },
       conversation: {
         list: (input?: GristConversationListInput, requestOptions?: RequestOptions) =>

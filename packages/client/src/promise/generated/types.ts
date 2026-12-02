@@ -333,6 +333,17 @@ export type EnvironmentCheckpointStateFile = {
   size: number | "Infinity" | "-Infinity" | "NaN"
 }
 
+export type GristActorRunResult = {
+  sessionID: string
+  conversationID: string
+  actor: string
+  driver: string
+  status: "succeeded" | "failed" | "interrupted"
+  grade: "verified" | "attested" | "failed"
+  text?: string
+  error?: string
+}
+
 export type ConversationStatus = "active" | "done" | "archived"
 
 export type WebSearchID = string
@@ -7114,6 +7125,36 @@ export type GristEnvironmentCheckpointRestoreInput = {
 }
 
 export type GristEnvironmentCheckpointRestoreOutput = EnvironmentCheckpointRestoreResult
+
+export type GristActorRunInput = {
+  readonly location?: { readonly location?: { readonly directory?: string | undefined } | undefined }["location"]
+  readonly actor: {
+    readonly actor: string
+    readonly message: string
+    readonly conversationID?: string
+    readonly title?: string
+  }["actor"]
+  readonly message: {
+    readonly actor: string
+    readonly message: string
+    readonly conversationID?: string
+    readonly title?: string
+  }["message"]
+  readonly conversationID?: {
+    readonly actor: string
+    readonly message: string
+    readonly conversationID?: string
+    readonly title?: string
+  }["conversationID"]
+  readonly title?: {
+    readonly actor: string
+    readonly message: string
+    readonly conversationID?: string
+    readonly title?: string
+  }["title"]
+}
+
+export type GristActorRunOutput = GristActorRunResult
 
 export type GristConversationListInput = {
   readonly location?: { readonly location?: { readonly directory?: string | undefined } | undefined }["location"]
