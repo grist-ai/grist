@@ -287,6 +287,8 @@ import type {
   GristActorRunOutput,
   GristActorListInput,
   GristActorListOutput,
+  GristRunsStopInput,
+  GristRunsStopOutput,
   GristFanoutRunInput,
   GristFanoutRunOutput,
   GristFanoutProposeInput,
@@ -1713,6 +1715,14 @@ const EndpointGristActorList = (raw: RawClient["server.grist"]) => (input?: Gris
     raw["grist.actor.list"]({ query: { location: input?.["location"] } }).pipe(Effect.mapError(mapClientError)),
   )
 
+const EndpointGristRunsStop = (raw: RawClient["server.grist"]) => (input: GristRunsStopInput) =>
+  preserveEffect<GristRunsStopOutput>()(
+    raw["grist.runs.stop"]({
+      query: { location: input["location"] },
+      payload: { conversationID: input["conversationID"] },
+    }).pipe(Effect.mapError(mapClientError)),
+  )
+
 const EndpointGristFanoutRun = (raw: RawClient["server.grist"]) => (input: GristFanoutRunInput) =>
   preserveEffect<GristFanoutRunOutput>()(
     raw["grist.fanout.run"]({
@@ -1768,6 +1778,7 @@ const adaptGroupGrist = (raw: RawClient["server.grist"]) => ({
     },
   },
   actor: { run: EndpointGristActorRun(raw), list: EndpointGristActorList(raw) },
+  runs: { stop: EndpointGristRunsStop(raw) },
   fanout: { run: EndpointGristFanoutRun(raw), propose: EndpointGristFanoutPropose(raw) },
   conversation: {
     list: EndpointGristConversationList(raw),

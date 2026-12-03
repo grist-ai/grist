@@ -364,6 +364,8 @@ export type GristActor = {
   available: boolean
 }
 
+export type GristRunStopResult = { stopped: number }
+
 export type GristFanoutSubtaskResult = {
   index: number | "Infinity" | "-Infinity" | "NaN"
   title: string
@@ -998,7 +1000,7 @@ export type GristActorList = { actors: Array<GristActor> }
 export type GristFanoutRunResult = {
   fanoutID: string
   conversationID: string
-  status: "succeeded" | "partial" | "failed"
+  status: "succeeded" | "partial" | "failed" | "interrupted"
   subtasks: Array<GristFanoutSubtaskResult>
 }
 
@@ -7217,6 +7219,13 @@ export type GristActorListInput = {
 }
 
 export type GristActorListOutput = GristActorList
+
+export type GristRunsStopInput = {
+  readonly location?: { readonly location?: { readonly directory?: string | undefined } | undefined }["location"]
+  readonly conversationID: { readonly conversationID: string }["conversationID"]
+}
+
+export type GristRunsStopOutput = GristRunStopResult
 
 export type GristFanoutRunInput = {
   readonly location?: { readonly location?: { readonly directory?: string | undefined } | undefined }["location"]

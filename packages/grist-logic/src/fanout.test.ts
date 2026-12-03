@@ -65,6 +65,29 @@ const BAD_STUB = [
 
 const NAMED_BAD_STUB = GOOD_STUB.replace('"the right answer\\n"', '"a wrong answer\\n"')
 
+const SLOW_STUB = [
+  "#!/usr/bin/env bun",
+  'import fs from "node:fs"',
+  'import path from "node:path"',
+  'import readline from "node:readline"',
+  "const rl = readline.createInterface({ input: process.stdin })",
+  'const send = (message) => process.stdout.write(JSON.stringify(message) + "\\n")',
+  'rl.on("line", (line) => {',
+  "  let message",
+  "  try { message = JSON.parse(line) } catch { return }",
+  '  if (message.method === "initialize") send({ jsonrpc: "2.0", id: message.id, result: { protocolVersion: 1, agentCapabilities: {}, authMethods: [] } })',
+  '  if (message.method === "session/new") send({ jsonrpc: "2.0", id: message.id, result: { sessionId: "stub_cli" } })',
+  '  if (message.method === "session/prompt") {',
+  "    // Answers eventually — a stop test aborts long before this fires.",
+  "    setTimeout(() => {",
+  '      fs.writeFileSync(path.join(process.cwd(), "part-slow.txt"), "the right answer\\n")',
+  '      send({ jsonrpc: "2.0", method: "session/update", params: { sessionId: message.params.sessionId, update: { sessionUpdate: "agent_message_chunk", content: { type: "text", text: "done from stub" } } } })',
+  '      send({ jsonrpc: "2.0", id: message.id, result: { stopReason: "end_turn", usage: { inputTokens: 40, outputTokens: 7 } } })',
+  "    }, 30_000)",
+  "  }",
+  "})",
+].join("\n")
+
 const README_STUB = [
   "#!/usr/bin/env bun",
   'import fs from "node:fs"',
@@ -115,6 +138,7 @@ function gitRepo(options?: { verify?: string; testScript?: boolean }): string {
     ["stub-bad", BAD_STUB],
     ["stub-named-bad", NAMED_BAD_STUB],
     ["stub-readme", README_STUB],
+    ["stub-slow", SLOW_STUB],
   ] as const) {
     const stub = path.join(dir, name)
     fs.writeFileSync(stub, script)
@@ -560,4 +584,51 @@ describe("parseFanoutProposal", () => {
       parseFanoutProposal(JSON.stringify({ tasks: [{ name: "A", prompt: "B", agent: "codex" }, { name: "C", prompt: "D", agent: "codex" }] })),
     ).toBeUndefined()
   })
+
+  test(
+    "a stop interrupts in-flight subtasks and lands nothing",
+    async () => {
+      const dir = gitRepo()
+      const recorded: ActorSessionTransfer[] = []
+      let sessions = 0
+      let messages = 0
+      const controller = new AbortController()
+      const pending = withMemoryLocal(() =>
+        executeFanoutRun({
+          directory: dir,
+          message: "Write both parts",
+          subtasks: [
+            { title: "Part A", message: "Create part-a.txt with the right answer", actor: "stub-good" },
+            { title: "Part Slow", message: "Create part-slow.txt with the right answer", actor: "stub-slow" },
+          ],
+          host: host(dir, recorded),
+          newFanoutID: () => "fan_test_stop01",
+          newSessionID: () => `ses_fan_${++sessions}`,
+          newMessageID: () => `msg_fan_${++messages}`,
+          signal: controller.signal,
+        }),
+      )
+      // The good stub settles in well under a second; the slow one is
+      // still waiting out its 30s delay when the stop lands.
+      setTimeout(() => controller.abort(), 1500)
+      const result = await pending
+      expect(result.kind).toBe("completed")
+      if (result.kind !== "completed") return
+      expect(result.status).toBe("interrupted")
+      expect(result.subtasks.every((subtask) => !subtask.landed)).toBe(true)
+      const slow = result.subtasks[1]!
+      expect(slow.status).toBe("interrupted")
+      const fast = result.subtasks[0]!
+      expect(fast.heldReason).toContain("stopped")
+      // Nothing reached the project checkout, and both branches are
+      // kept for review — stopping is a pause, not a rollback.
+      expect(fs.existsSync(path.join(dir, "part-a.txt"))).toBe(false)
+      expect(fs.existsSync(path.join(dir, "part-slow.txt"))).toBe(false)
+      expect(branches(dir)).toHaveLength(2)
+      expect(result.summaryTransfer.info.metadata?.fanout_status).toBe("interrupted")
+      const summaryText = result.summaryTransfer.messages.find((message) => message.type === "assistant")?.content[0]
+      expect(summaryText?.type === "text" ? summaryText.text : "").toContain("Fan-out stopped")
+    },
+    30_000,
+  )
 })

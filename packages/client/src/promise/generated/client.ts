@@ -285,6 +285,8 @@ import type {
   GristActorRunOutput,
   GristActorListInput,
   GristActorListOutput,
+  GristRunsStopInput,
+  GristRunsStopOutput,
   GristFanoutRunInput,
   GristFanoutRunOutput,
   GristFanoutProposeInput,
@@ -2382,6 +2384,21 @@ export function make(options: ClientOptions) {
               method: "GET",
               path: `/api/grist/actors`,
               query: { location: input?.["location"] },
+              successStatus: 200,
+              declaredStatuses: [400, 401, 404],
+              empty: false,
+            },
+            requestOptions,
+          ),
+      },
+      runs: {
+        stop: (input: GristRunsStopInput, requestOptions?: RequestOptions) =>
+          request<GristRunsStopOutput>(
+            {
+              method: "POST",
+              path: `/api/grist/runs/stop`,
+              query: { location: input["location"] },
+              body: { conversationID: input["conversationID"] },
               successStatus: 200,
               declaredStatuses: [400, 401, 404],
               empty: false,

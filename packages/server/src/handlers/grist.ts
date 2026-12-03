@@ -31,6 +31,7 @@ import { Effect, Schema } from "effect"
 import { HttpApiBuilder, HttpApiSchema } from "effect/http-api"
 import { readFile } from "node:fs/promises"
 import { Api } from "../api"
+import { stopRuns, trackRun } from "./run-registry"
 
 /**
  * D5 — Grist surfaces over the location's project: the memory store
@@ -59,6 +60,14 @@ export const GristHandler = HttpApiBuilder.group(Api, "server.grist", (handlers)
         Effect.gen(function* () {
           const location = yield* Location.Service
           const directory = location.project.directory
+          // The stop registry (grist.runs.stop): this run's
+          // controller is reachable by conversation — the payload's
+          // when named, the resolved one otherwise — until the run
+          // settles (the finally on the spine call untracks it).
+          const controller = new AbortController()
+          const untracks: Array<() => void> = []
+          if (ctx.payload.conversationID !== undefined)
+            untracks.push(trackRun(ctx.payload.conversationID, controller))
           // The spine is promise-based (it spawns processes); the
           // host hooks it needs from this server are Effects, bridged
           // through the request's own context so they run with the
@@ -72,13 +81,14 @@ export const GristHandler = HttpApiBuilder.group(Api, "server.grist", (handlers)
                 message: ctx.payload.message,
                 ...(ctx.payload.conversationID !== undefined ? { conversationID: ctx.payload.conversationID } : {}),
                 ...(ctx.payload.title !== undefined ? { title: ctx.payload.title } : {}),
+                signal: controller.signal,
                 newSessionID: () => SessionID.create(),
                 newMessageID: () => SessionMessage.ID.create(),
                 host: {
                   projectID: location.project.id,
                   recordDirectory: directory,
-                  resolveConversation: ({ conversationID, title }) =>
-                    run(
+                  resolveConversation: async ({ conversationID, title }) => {
+                    const resolved = await run(
                       Effect.gen(function* () {
                         if (conversationID !== undefined) {
                           const found = yield* conversations.get(Conversation.ID.make(conversationID))
@@ -97,7 +107,12 @@ export const GristHandler = HttpApiBuilder.group(Api, "server.grist", (handlers)
                           }),
                         ),
                       ),
-                    ),
+                    )
+                    // From here the run is stoppable under the
+                    // conversation it is actually running in.
+                    if (!("error" in resolved)) untracks.push(trackRun(resolved.id, controller))
+                    return resolved
+                  },
                   conversationView: (conversationID) =>
                     run(
                       Effect.gen(function* () {
@@ -128,6 +143,8 @@ export const GristHandler = HttpApiBuilder.group(Api, "server.grist", (handlers)
                       }).pipe(Effect.catch(() => Effect.succeed(undefined))),
                     ),
                 },
+              }).finally(() => {
+                for (const untrack of untracks) untrack()
               }),
             catch: (error) =>
               new InvalidRequestError({
@@ -168,6 +185,7 @@ export const GristHandler = HttpApiBuilder.group(Api, "server.grist", (handlers)
           }
         }),
       )
+      .handle("grist.runs.stop", (ctx) => Effect.sync(() => ({ stopped: stopRuns(ctx.payload.conversationID) })))
       .handle("grist.fanout.propose", (ctx) =>
         Effect.gen(function* () {
           const location = yield* Location.Service
@@ -250,6 +268,12 @@ export const GristHandler = HttpApiBuilder.group(Api, "server.grist", (handlers)
         Effect.gen(function* () {
           const location = yield* Location.Service
           const directory = location.project.directory
+          // The stop registry, as on the actor run: the fan-out's
+          // controller is reachable by conversation until it settles.
+          const controller = new AbortController()
+          const untracks: Array<() => void> = []
+          if (ctx.payload.conversationID !== undefined)
+            untracks.push(trackRun(ctx.payload.conversationID, controller))
           // The fan-out engine is promise-based like the spine; the
           // host hooks bridge through the request's own context, and
           // each settled subtask session is recorded through the
@@ -291,11 +315,12 @@ export const GristHandler = HttpApiBuilder.group(Api, "server.grist", (handlers)
                 newFanoutID: () => SessionID.create(),
                 newSessionID: () => SessionID.create(),
                 newMessageID: () => SessionMessage.ID.create(),
+                signal: controller.signal,
                 host: {
                   projectID: location.project.id,
                   recordDirectory: directory,
-                  resolveConversation: ({ conversationID, title }) =>
-                    run(
+                  resolveConversation: async ({ conversationID, title }) => {
+                    const resolved = await run(
                       Effect.gen(function* () {
                         if (conversationID !== undefined) {
                           const found = yield* conversations.get(Conversation.ID.make(conversationID))
@@ -314,7 +339,12 @@ export const GristHandler = HttpApiBuilder.group(Api, "server.grist", (handlers)
                           }),
                         ),
                       ),
-                    ),
+                    )
+                    // From here the fan-out is stoppable under the
+                    // conversation it is actually running in.
+                    if (!("error" in resolved)) untracks.push(trackRun(resolved.id, controller))
+                    return resolved
+                  },
                   conversationView: (conversationID) =>
                     run(
                       Effect.gen(function* () {
@@ -348,6 +378,8 @@ export const GristHandler = HttpApiBuilder.group(Api, "server.grist", (handlers)
                     await run(importOne(transferData))
                   },
                 },
+              }).finally(() => {
+                for (const untrack of untracks) untrack()
               }),
             catch: (error) =>
               new InvalidRequestError({

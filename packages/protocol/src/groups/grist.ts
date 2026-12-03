@@ -146,6 +146,19 @@ export const GristActorList = Schema.Struct({
   actors: Schema.Array(GristActor),
 }).annotate({ identifier: "Grist.ActorList" })
 
+const RunStopPayload = Schema.Struct({
+  conversationID: Schema.String,
+})
+
+/**
+ * How many in-flight runs a stop request actually interrupted.
+ * Zero is a normal answer: the run may have settled just before
+ * the stop arrived, and its result is already on its way back.
+ */
+export const GristRunStopResult = Schema.Struct({
+  stopped: Schema.Number,
+}).annotate({ identifier: "Grist.RunStopResult" })
+
 export const GristFanoutSubtask = Schema.Struct({
   title: Schema.String,
   message: Schema.String,
@@ -201,7 +214,7 @@ export const GristFanoutSubtaskResult = Schema.Struct({
 export const GristFanoutRunResult = Schema.Struct({
   fanoutID: Schema.String,
   conversationID: Schema.String,
-  status: Schema.Literals(["succeeded", "partial", "failed"]),
+  status: Schema.Literals(["succeeded", "partial", "failed", "interrupted"]),
   subtasks: Schema.Array(GristFanoutSubtaskResult),
 }).annotate({ identifier: "Grist.FanoutRunResult" })
 
@@ -432,6 +445,22 @@ export const GristGroup = HttpApiGroup.make("server.grist")
           summary: "List available actors",
           description:
             "Every actor a run could name in the requested location (S-FAN1): the registrations (team sync journal first, then the materialized definition files — the CLI actors list composition) followed by the built-in Tier 1 actors they do not shadow, each with its availability on this machine. Uninstalled built-ins are included with available: false and the missing command named, so the app can show them greyed instead of failing a run to discover it.",
+        }),
+      ),
+  )
+  .add(
+    HttpApiEndpoint.post("grist.runs.stop", "/api/grist/runs/stop", {
+      query: LocationQuery,
+      payload: RunStopPayload,
+      success: GristRunStopResult,
+    })
+      .annotateMerge(locationQueryOpenApi)
+      .annotateMerge(
+        OpenApi.annotations({
+          identifier: "grist.runs.stop",
+          summary: "Stop in-flight runs in a conversation",
+          description:
+            "Interrupt every actor or fan-out run currently in flight in the named conversation (the app's stop control). In-flight actor processes are killed; a stopped fan-out lands nothing and keeps every subtask branch for review. The run calls themselves then return their settled interrupted results. The answer counts the runs the stop actually reached — zero when everything had already settled.",
         }),
       ),
   )

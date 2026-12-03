@@ -45,6 +45,12 @@ import { containerForDirectory } from "./memory/team-objects.js"
  * - the fan-out as a whole reads "succeeded" only when every subtask
  *   landed — a thread cannot close succeeded while any subtask is
  *   held.
+ * - a stop (the request's abort signal) interrupts every in-flight
+ *   subtask through the spine, and the settle then lands NOTHING:
+ *   the user changed their mind, so even subtasks that finished
+ *   hold on their branches for review, and the fan-out reads
+ *   "interrupted". Work is never discarded — stopping is a pause
+ *   with the branches kept, not a rollback.
  *
  * Memory follows the attempts ethic (S-ENV3): only landed subtasks
  * migrate their captured records into the project's store; a held
@@ -112,6 +118,11 @@ export type FanoutRunRequest = {
   newFanoutID: () => string
   newSessionID: () => string
   newMessageID: () => string
+  /** Stop signal: aborting interrupts every in-flight subtask and
+   * lands nothing (see the module header). Hosts wire this to their
+   * stop surface — a SIGINT on the CLI, the app's stop control
+   * through the server's run registry. */
+  signal?: AbortSignal
 }
 
 export type FanoutRunResult =
@@ -120,7 +131,7 @@ export type FanoutRunResult =
       kind: "completed"
       fanoutID: string
       conversationID: string
-      status: "succeeded" | "partial" | "failed"
+      status: "succeeded" | "partial" | "failed" | "interrupted"
       subtasks: FanoutSubtaskOutcome[]
       /** The lineage as a settled session for the host to record in
        * the conversation, after the subtask sessions. */
@@ -253,6 +264,7 @@ export async function executeFanoutRun(input: FanoutRunRequest): Promise<FanoutR
         title: subtask.title,
         newSessionID: input.newSessionID,
         newMessageID: input.newMessageID,
+        ...(input.signal ? { signal: input.signal } : {}),
         host: { ...input.host, recordDirectory: worktrees[index]! },
       }).catch((error: unknown) => ({
         kind: "error" as const,
@@ -297,6 +309,16 @@ export async function executeFanoutRun(input: FanoutRunRequest): Promise<FanoutR
     outcome.heldReason = "the run produced no changes to land — branch kept for review"
     return false
   })
+
+  // A stop lands nothing: subtasks that finished hold alongside the
+  // interrupted ones, their work already committed to their branches
+  // by the settle loop above.
+  const stopped = input.signal?.aborted === true
+  if (stopped) {
+    for (const outcome of candidates)
+      outcome.heldReason = "the fan-out was stopped — branch kept for review, nothing landed"
+    candidates.length = 0
+  }
 
   // Integration: merge the candidates, in subtask order, into a
   // scratch branch and grade the combined tree there. The project
@@ -378,7 +400,7 @@ export async function executeFanoutRun(input: FanoutRunRequest): Promise<FanoutR
   } catch {}
 
   const landed = outcomes.filter((outcome) => outcome.landed).length
-  const status = landed === outcomes.length ? "succeeded" : landed > 0 ? "partial" : "failed"
+  const status = stopped ? "interrupted" : landed === outcomes.length ? "succeeded" : landed > 0 ? "partial" : "failed"
 
   // Record the subtask sessions now that the settle has spoken, in
   // subtask order, before the summary: a landed subtask's session
@@ -442,7 +464,7 @@ function buildSummaryTransfer(
   settled: {
     fanoutID: string
     conversationID: string
-    status: "succeeded" | "partial" | "failed"
+    status: "succeeded" | "partial" | "failed" | "interrupted"
     outcomes: FanoutSubtaskOutcome[]
   },
 ): ActorSessionTransfer {
@@ -497,7 +519,7 @@ function buildSummaryTransfer(
  * result. */
 export function formatFanoutSummary(settled: {
   fanoutID: string
-  status: "succeeded" | "partial" | "failed"
+  status: "succeeded" | "partial" | "failed" | "interrupted"
   outcomes: FanoutSubtaskOutcome[]
 }): string {
   const landed = settled.outcomes.filter((outcome) => outcome.landed).length
@@ -506,7 +528,9 @@ export function formatFanoutSummary(settled: {
       ? `Fan-out complete: all ${settled.outcomes.length} subtasks landed.`
       : settled.status === "partial"
         ? `Fan-out partial: ${landed} of ${settled.outcomes.length} subtasks landed; the rest are held on their branches for review.`
-        : `Fan-out failed: no subtask landed. Branches are kept for review where a run produced work.`,
+        : settled.status === "interrupted"
+          ? `Fan-out stopped: nothing landed. Every subtask's work is held on its branch for review.`
+          : `Fan-out failed: no subtask landed. Branches are kept for review where a run produced work.`,
   ]
   for (const outcome of settled.outcomes) {
     const parts = [`${outcome.index + 1}. ${outcome.title} — ${outcome.actor}`]
