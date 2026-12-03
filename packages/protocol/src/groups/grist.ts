@@ -47,6 +47,16 @@ export const GristCodeMapSummary = Schema.Struct({
  * the unit square — positions are a pure function of the graph, so
  * every client draws the same map.
  */
+/**
+ * The outcome of a code map build: the fresh graph's counts, so the
+ * app can confirm what was built before it re-reads the map.
+ */
+export const GristCodeMapBuildResult = Schema.Struct({
+  nodes: Schema.Number,
+  edges: Schema.Number,
+  communities: Schema.Number,
+}).annotate({ identifier: "Grist.CodeMapBuildResult" })
+
 export const GristCodeMapGraph = Schema.Struct({
   available: Schema.Boolean,
   detail: Schema.String,
@@ -314,6 +324,22 @@ export const GristGroup = HttpApiGroup.make("server.grist")
           summary: "Code map display graph",
           description:
             "The drawable slice of the requested location's code map: the most-connected nodes (bounded) with the edges among them, community ids, and deterministic layout positions in the unit square, computed server-side from the Graphify graph.",
+        }),
+      ),
+  )
+  .add(
+    HttpApiEndpoint.post("grist.codeMap.build", "/api/grist/code-map/build", {
+      query: LocationQuery,
+      success: GristCodeMapBuildResult,
+      error: InvalidRequestError,
+    })
+      .annotateMerge(locationQueryOpenApi)
+      .annotateMerge(
+        OpenApi.annotations({
+          identifier: "grist.codeMap.build",
+          summary: "Build the code map",
+          description:
+            "Build (or rebuild) the requested location's code map in place: runs the graphify CLI's code pass over the project, a local AST extraction with no LLM and no API cost, and rewrites graphify-out/graph.json. The call blocks until the build finishes. A machine without the graphify CLI, a build already running for the project, and a failed extraction are returned as request errors with the reason. Semantic extraction of docs stays with the assistant-driven flow; this endpoint covers code.",
         }),
       ),
   )

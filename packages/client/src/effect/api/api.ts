@@ -2293,6 +2293,12 @@ export type GristCodeMapGraphOperation<E = never> = (
   input?: GristCodeMapGraphInput,
 ) => Effect.Effect<GristCodeMapGraphOutput, E>
 
+export type GristCodeMapBuildInput = { readonly location?: { readonly directory?: string | undefined } | undefined }
+export type GristCodeMapBuildOutput = { readonly nodes: number; readonly edges: number; readonly communities: number }
+export type GristCodeMapBuildOperation<E = never> = (
+  input?: GristCodeMapBuildInput,
+) => Effect.Effect<GristCodeMapBuildOutput, E>
+
 export type GristEnvironmentListInput = { readonly location?: { readonly directory?: string | undefined } | undefined }
 export type GristEnvironmentListOutput = { readonly environments: ReadonlyArray<Environment.Info> }
 export type GristEnvironmentListOperation<E = never> = (
@@ -2486,7 +2492,11 @@ export type GristConversationShowOperation<E = never> = (
 
 export interface GristApi<E = never> {
   readonly memory: { readonly list: GristMemoryListOperation<E>; readonly forget: GristMemoryForgetOperation<E> }
-  readonly codeMap: { readonly get: GristCodeMapGetOperation<E>; readonly graph: GristCodeMapGraphOperation<E> }
+  readonly codeMap: {
+    readonly get: GristCodeMapGetOperation<E>
+    readonly graph: GristCodeMapGraphOperation<E>
+    readonly build: GristCodeMapBuildOperation<E>
+  }
   readonly environment: {
     readonly list: GristEnvironmentListOperation<E>
     readonly create: GristEnvironmentCreateOperation<E>

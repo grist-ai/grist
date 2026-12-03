@@ -12,6 +12,7 @@ import { EnvironmentRegistry } from "@opencode/core/environment/registry"
 import { EnvironmentCheckpoint } from "@opencode/core/environment/checkpoint"
 import { InvalidRequestError } from "@opencode/protocol/errors"
 import {
+  buildCodeMap,
   buildDisplayGraph,
   createFileStore,
   createGraphifyProvider,
@@ -582,6 +583,14 @@ export const GristHandler = HttpApiBuilder.group(Api, "server.grist", (handlers)
               edges: [],
             }
           return { available: true, detail: status.detail, ...display }
+        }),
+      )
+      .handle("grist.codeMap.build", () =>
+        Effect.gen(function* () {
+          const location = yield* Location.Service
+          const result = yield* Effect.promise(() => buildCodeMap({ directory: location.project.directory }))
+          if (!result.ok) return yield* new InvalidRequestError({ message: result.error })
+          return { nodes: result.nodes, edges: result.edges, communities: result.communities }
         }),
       )
   }),

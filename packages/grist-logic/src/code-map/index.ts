@@ -37,5 +37,6 @@ export {
   type DisplayGraphNode,
 } from "./graphify.js"
 export { createGraphifyProvider } from "./graphify-provider.js"
+export { buildCodeMap, type CodeMapBuildResult } from "./build.js"
 export { createCrgProvider } from "./crg-provider.js"
 export { scoreRetrieval, type BakeTask, type BakeResult } from "./bakeoff.js"

@@ -271,6 +271,8 @@ import type {
   GristCodeMapGetOutput,
   GristCodeMapGraphInput,
   GristCodeMapGraphOutput,
+  GristCodeMapBuildInput,
+  GristCodeMapBuildOutput,
   GristEnvironmentListInput,
   GristEnvironmentListOutput,
   GristEnvironmentCreateInput,
@@ -1649,6 +1651,11 @@ const EndpointGristCodeMapGraph = (raw: RawClient["server.grist"]) => (input?: G
     raw["grist.codeMap.graph"]({ query: { location: input?.["location"] } }).pipe(Effect.mapError(mapClientError)),
   )
 
+const EndpointGristCodeMapBuild = (raw: RawClient["server.grist"]) => (input?: GristCodeMapBuildInput) =>
+  preserveEffect<GristCodeMapBuildOutput>()(
+    raw["grist.codeMap.build"]({ query: { location: input?.["location"] } }).pipe(Effect.mapError(mapClientError)),
+  )
+
 const EndpointGristEnvironmentList = (raw: RawClient["server.grist"]) => (input?: GristEnvironmentListInput) =>
   preserveEffect<GristEnvironmentListOutput>()(
     raw["grist.environment.list"]({ query: { location: input?.["location"] } }).pipe(Effect.mapError(mapClientError)),
@@ -1766,7 +1773,11 @@ const EndpointGristConversationShow = (raw: RawClient["server.grist"]) => (input
 
 const adaptGroupGrist = (raw: RawClient["server.grist"]) => ({
   memory: { list: EndpointGristMemoryList(raw), forget: EndpointGristMemoryForget(raw) },
-  codeMap: { get: EndpointGristCodeMapGet(raw), graph: EndpointGristCodeMapGraph(raw) },
+  codeMap: {
+    get: EndpointGristCodeMapGet(raw),
+    graph: EndpointGristCodeMapGraph(raw),
+    build: EndpointGristCodeMapBuild(raw),
+  },
   environment: {
     list: EndpointGristEnvironmentList(raw),
     create: EndpointGristEnvironmentCreate(raw),
