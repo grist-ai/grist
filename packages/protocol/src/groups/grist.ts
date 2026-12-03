@@ -40,6 +40,32 @@ export const GristCodeMapSummary = Schema.Struct({
   ),
 }).annotate({ identifier: "Grist.CodeMapSummary" })
 
+/**
+ * The drawable slice of the code map: the most-connected nodes
+ * (bounded, 300 by default) with the edges among them, each node's
+ * community, and a deterministic server-side layout normalized to
+ * the unit square — positions are a pure function of the graph, so
+ * every client draws the same map.
+ */
+export const GristCodeMapGraph = Schema.Struct({
+  available: Schema.Boolean,
+  detail: Schema.String,
+  totalNodes: Schema.Number,
+  totalEdges: Schema.Number,
+  communities: Schema.Number,
+  nodes: Schema.Array(
+    Schema.Struct({
+      id: Schema.String,
+      label: Schema.String,
+      degree: Schema.Number,
+      community: Schema.Number,
+      x: Schema.Number,
+      y: Schema.Number,
+    }),
+  ),
+  edges: Schema.Array(Schema.Struct({ source: Schema.String, target: Schema.String })),
+}).annotate({ identifier: "Grist.CodeMapGraph" })
+
 const ForgetPayload = Schema.Struct({
   id: Schema.String,
 })
@@ -260,6 +286,21 @@ export const GristGroup = HttpApiGroup.make("server.grist")
           summary: "Code map summary",
           description:
             "Whole-graph summary of the requested location's code map (Graphify graph): availability, node/edge counts, and the most-connected landmark nodes.",
+        }),
+      ),
+  )
+  .add(
+    HttpApiEndpoint.get("grist.codeMap.graph", "/api/grist/code-map/graph", {
+      query: LocationQuery,
+      success: GristCodeMapGraph,
+    })
+      .annotateMerge(locationQueryOpenApi)
+      .annotateMerge(
+        OpenApi.annotations({
+          identifier: "grist.codeMap.graph",
+          summary: "Code map display graph",
+          description:
+            "The drawable slice of the requested location's code map: the most-connected nodes (bounded) with the edges among them, community ids, and deterministic layout positions in the unit square, computed server-side from the Graphify graph.",
         }),
       ),
   )

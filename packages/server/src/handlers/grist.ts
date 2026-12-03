@@ -12,11 +12,13 @@ import { EnvironmentRegistry } from "@opencode/core/environment/registry"
 import { EnvironmentCheckpoint } from "@opencode/core/environment/checkpoint"
 import { InvalidRequestError } from "@opencode/protocol/errors"
 import {
+  buildDisplayGraph,
   createFileStore,
   createGraphifyProvider,
   executeActorRun,
   executeFanoutRun,
   fanoutProposalPrompt,
+  fanoutProposalRepairPrompt,
   listAvailableActors,
   loadGraphifyDocument,
   memoryForConversation,
@@ -213,9 +215,8 @@ export const GristHandler = HttpApiBuilder.group(Api, "server.grist", (handlers)
                     () => new InvalidRequestError({ message: "Could not create a session to draft the split" }),
                   ),
                 )).id
-          const text = yield* sessionService
-            .generate({ sessionID, prompt: fanoutProposalPrompt(ctx.payload.message, available) })
-            .pipe(
+          const draft = (prompt: string) =>
+            sessionService.generate({ sessionID, prompt }).pipe(
               Effect.mapError(
                 (error) =>
                   new InvalidRequestError({
@@ -223,11 +224,25 @@ export const GristHandler = HttpApiBuilder.group(Api, "server.grist", (handlers)
                   }),
               ),
             )
-          const subtasks = parseFanoutProposal(text)
-          if (!subtasks)
+          // One repair pass: a drafting reply the parser cannot read
+          // is re-asked with the format stated harder before the
+          // propose fails (seen live 2026-12-02, cheapest rung).
+          const firstText = yield* draft(fanoutProposalPrompt(ctx.payload.message, available))
+          const first = parseFanoutProposal(firstText)
+          const repairText = first ? "" : yield* draft(fanoutProposalRepairPrompt(ctx.payload.message, available))
+          const subtasks = first ?? parseFanoutProposal(repairText)
+          if (!subtasks) {
+            // Keep the raw replies in the server log: without them
+            // this failure is a black box (three unparseable drafts
+            // in a row on a real Mac, none reproducible on the VM).
+            console.error(
+              "[fanout-propose] unparseable drafting replies:",
+              JSON.stringify({ first: firstText.slice(0, 1000), repair: repairText.slice(0, 1000) }),
+            )
             return yield* new InvalidRequestError({
               message: "The drafting session did not return a usable split — try again, or rephrase the task",
             })
+          }
           return { conversationID: conversation.id, sessionID, subtasks }
         }),
       )
@@ -510,6 +525,31 @@ export const GristHandler = HttpApiBuilder.group(Api, "server.grist", (handlers)
           ).pipe(Effect.catch(() => Effect.succeed(undefined)))
           if (!summary) return { available: false, detail: "Code map graph could not be read", nodes: 0, edges: 0, top: [] }
           return { available: true, detail: status.detail, ...summary }
+        }),
+      )
+      .handle("grist.codeMap.graph", () =>
+        Effect.gen(function* () {
+          const location = yield* Location.Service
+          const provider = createGraphifyProvider({ cwd: location.project.directory })
+          const status = yield* Effect.promise(() => provider.status())
+          if (!status.available || !status.graphPath)
+            return { available: false, detail: status.detail, totalNodes: 0, totalEdges: 0, communities: 0, nodes: [], edges: [] }
+          const display = yield* Effect.tryPromise(() =>
+            readFile(status.graphPath!, "utf8").then((raw) =>
+              buildDisplayGraph(loadGraphifyDocument(JSON.parse(raw) as Parameters<typeof loadGraphifyDocument>[0])),
+            ),
+          ).pipe(Effect.catch(() => Effect.succeed(undefined)))
+          if (!display)
+            return {
+              available: false,
+              detail: "Code map graph could not be read",
+              totalNodes: 0,
+              totalEdges: 0,
+              communities: 0,
+              nodes: [],
+              edges: [],
+            }
+          return { available: true, detail: status.detail, ...display }
         }),
       )
   }),

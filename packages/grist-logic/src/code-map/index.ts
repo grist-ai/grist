@@ -31,7 +31,10 @@ export {
   resolveSeeds,
   rankContextNodes,
   summarizeGraph,
+  buildDisplayGraph,
   type GraphSummary,
+  type DisplayGraph,
+  type DisplayGraphNode,
 } from "./graphify.js"
 export { createGraphifyProvider } from "./graphify-provider.js"
 export { createCrgProvider } from "./crg-provider.js"

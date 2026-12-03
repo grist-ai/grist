@@ -317,6 +317,16 @@ export type GristCodeMapSummary = {
   top: Array<{ id: string; label: string; degree: number }>
 }
 
+export type GristCodeMapGraph = {
+  available: boolean
+  detail: string
+  totalNodes: number
+  totalEdges: number
+  communities: number
+  nodes: Array<{ id: string; label: string; degree: number; community: number; x: number; y: number }>
+  edges: Array<{ source: string; target: string }>
+}
+
 export type EnvironmentKind = "local" | "worktree" | "sandbox"
 
 export type EnvironmentPolicySurface = { status: "full" | "degraded" | "unavailable"; note?: string }
@@ -7114,6 +7124,12 @@ export type GristCodeMapGetInput = {
 }
 
 export type GristCodeMapGetOutput = GristCodeMapSummary
+
+export type GristCodeMapGraphInput = {
+  readonly location?: { readonly location?: { readonly directory?: string | undefined } | undefined }["location"]
+}
+
+export type GristCodeMapGraphOutput = GristCodeMapGraph
 
 export type GristEnvironmentListInput = {
   readonly location?: { readonly location?: { readonly directory?: string | undefined } | undefined }["location"]

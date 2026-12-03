@@ -8,14 +8,17 @@ import { executeFanoutRun, parseFanoutProposal, type FanoutHost } from "./fanout
 
 /**
  * S-FAN2 — Split fan-out against real git repositories with stub
- * ACP actors: parallel worktree execution, per-subtask grading by
- * re-running the repo's check, ordered merge-back of the verified,
- * and branch retention for the held.
+ * ACP actors: parallel worktree execution, then landing decided by
+ * the COMBINED result — candidates merge in order onto a scratch
+ * integration branch, the repo's check grades the combined tree,
+ * failing merges roll back from the tail, and held subtasks keep
+ * their branches for review.
  *
  * The fixture's check passes when every part-*.txt file present
  * contains "right". The good stub writes the part file its prompt
- * names with the right content; the bad stub writes a wrong one, so
- * its check fails and Grist's re-run grades it failed.
+ * names with the right content; the bad stubs write wrong ones.
+ * Per-worktree spine grades still land on the outcomes, but under
+ * the combined model they no longer decide what lands.
  */
 
 const GOOD_STUB = [
@@ -60,29 +63,58 @@ const BAD_STUB = [
   "})",
 ].join("\n")
 
-function gitRepo(): string {
+const NAMED_BAD_STUB = GOOD_STUB.replace('"the right answer\\n"', '"a wrong answer\\n"')
+
+const README_STUB = [
+  "#!/usr/bin/env bun",
+  'import fs from "node:fs"',
+  'import path from "node:path"',
+  'import readline from "node:readline"',
+  "const rl = readline.createInterface({ input: process.stdin })",
+  'const send = (message) => process.stdout.write(JSON.stringify(message) + "\\n")',
+  'rl.on("line", (line) => {',
+  "  let message",
+  "  try { message = JSON.parse(line) } catch { return }",
+  '  if (message.method === "initialize") send({ jsonrpc: "2.0", id: message.id, result: { protocolVersion: 1, agentCapabilities: {}, authMethods: [] } })',
+  '  if (message.method === "session/new") send({ jsonrpc: "2.0", id: message.id, result: { sessionId: "stub_cli" } })',
+  '  if (message.method === "session/prompt") {',
+  '    const text = (message.params.prompt ?? []).map((block) => block.text ?? "").join("\\n")',
+  '    const marker = /content-([a-z]+)/.exec(text)?.[1] ?? "none"',
+  '    fs.writeFileSync(path.join(process.cwd(), "README.md"), "content: " + marker + "\\n")',
+  '    send({ jsonrpc: "2.0", method: "session/update", params: { sessionId: message.params.sessionId, update: { sessionUpdate: "agent_message_chunk", content: { type: "text", text: "done from stub" } } } })',
+  '    send({ jsonrpc: "2.0", id: message.id, result: { stopReason: "end_turn", usage: { inputTokens: 40, outputTokens: 7 } } })',
+  "  }",
+  "})",
+].join("\n")
+
+function gitRepo(options?: { verify?: string; testScript?: boolean }): string {
   const dir = fs.mkdtempSync(path.join(os.tmpdir(), "grist-fanout-"))
   const git = (args: string[]) => execFileSync("git", args, { cwd: dir, stdio: "ignore" })
   git(["init", "-q"])
   git(["config", "user.email", "test@example.com"])
   git(["config", "user.name", "Test"])
+  const testScript = options?.testScript !== false
   fs.writeFileSync(
     path.join(dir, "package.json"),
-    JSON.stringify({ name: "fixture", scripts: { test: "node verify.js" } }, null, 2),
+    JSON.stringify(testScript ? { name: "fixture", scripts: { test: "node verify.js" } } : { name: "fixture" }, null, 2),
   )
-  fs.writeFileSync(
-    path.join(dir, "verify.js"),
-    [
-      'const fs = require("fs")',
-      'const parts = fs.readdirSync(".").filter((name) => /^part-.*\\.txt$/.test(name))',
-      'process.exit(parts.every((name) => fs.readFileSync(name, "utf8").includes("right")) ? 0 : 1)',
-      "",
-    ].join("\n"),
-  )
+  if (testScript)
+    fs.writeFileSync(
+      path.join(dir, "verify.js"),
+      options?.verify ??
+        [
+          'const fs = require("fs")',
+          'const parts = fs.readdirSync(".").filter((name) => /^part-.*\\.txt$/.test(name))',
+          'process.exit(parts.every((name) => fs.readFileSync(name, "utf8").includes("right")) ? 0 : 1)',
+          "",
+        ].join("\n"),
+    )
   fs.writeFileSync(path.join(dir, "README.md"), "fixture\n")
   for (const [name, script] of [
     ["stub-good", GOOD_STUB],
     ["stub-bad", BAD_STUB],
+    ["stub-named-bad", NAMED_BAD_STUB],
+    ["stub-readme", README_STUB],
   ] as const) {
     const stub = path.join(dir, name)
     fs.writeFileSync(stub, script)
@@ -228,6 +260,213 @@ describe("executeFanoutRun", () => {
     60000,
   )
 
+  test(
+    "a partitioned task lands combined: each worktree fails the check alone, together they pass",
+    async () => {
+      // The Mac click-test regression (2026-12-02): the check needs
+      // BOTH parts, so per-worktree grading graded every subtask
+      // failed and nothing could ever land. The combined result is
+      // what decides now.
+      const dir = gitRepo({
+        verify: [
+          'const fs = require("fs")',
+          'const need = ["part-a.txt", "part-b.txt"]',
+          'process.exit(need.every((name) => fs.existsSync(name) && fs.readFileSync(name, "utf8").includes("right")) ? 0 : 1)',
+          "",
+        ].join("\n"),
+      })
+      const recorded: ActorSessionTransfer[] = []
+      let sessions = 0
+      let messages = 0
+      const result = await withMemoryLocal(() =>
+        executeFanoutRun({
+          directory: dir,
+          message: "Write both parts",
+          subtasks: [
+            { title: "Part A", message: "Create part-a.txt with the right answer", actor: "stub-good" },
+            { title: "Part B", message: "Create part-b.txt with the right answer", actor: "stub-good" },
+          ],
+          host: host(dir, recorded),
+          newFanoutID: () => "fan_test_000005",
+          newSessionID: () => `ses_fan_${++sessions}`,
+          newMessageID: () => `msg_fan_${++messages}`,
+        }),
+      )
+      expect(result.kind).toBe("completed")
+      if (result.kind !== "completed") return
+      expect(result.status).toBe("succeeded")
+      // The combined grade replaces the per-worktree failures.
+      expect(result.subtasks.map((subtask) => subtask.grade)).toEqual(["verified", "verified"])
+      expect(result.subtasks.every((subtask) => subtask.landed)).toBe(true)
+      expect(fs.readFileSync(path.join(dir, "part-a.txt"), "utf8")).toContain("right")
+      expect(fs.readFileSync(path.join(dir, "part-b.txt"), "utf8")).toContain("right")
+      expect(branches(dir)).toEqual([])
+      expect(result.summaryTransfer.info.metadata).toMatchObject({ fanout_status: "succeeded", fanout_landed: "2/2" })
+      // The per-worktree check_failed records the spine captured
+      // must NOT distill into the project store: the combined
+      // verdict superseded them, and the work landed. (The store
+      // file may not exist at all — nothing else was remembered.)
+      const memoryPath = path.join(dir, ".grist", "memory.json")
+      const memory = fs.existsSync(memoryPath)
+        ? (JSON.parse(fs.readFileSync(memoryPath, "utf8")) as { records?: Array<{ outcome: string }> })
+        : undefined
+      const records = memory === undefined ? [] : Array.isArray(memory) ? memory : (memory.records ?? [])
+      expect(records.map((record) => record.outcome)).not.toContain("check_failed")
+    },
+    60000,
+  )
+
+  test(
+    "a poisoned tail rolls back: the passing prefix lands, the subtask that breaks the combined check holds",
+    async () => {
+      // Each part alone satisfies the check (right content, within
+      // the size budget); both together blow the budget, so the
+      // combination fails even though each subtask verified alone.
+      const dir = gitRepo({
+        verify: [
+          'const fs = require("fs")',
+          'const parts = fs.readdirSync(".").filter((name) => /^part-.*\\.txt$/.test(name))',
+          'const total = parts.reduce((sum, name) => sum + fs.readFileSync(name, "utf8").length, 0)',
+          'process.exit(parts.every((name) => fs.readFileSync(name, "utf8").includes("right")) && total <= 20 ? 0 : 1)',
+          "",
+        ].join("\n"),
+      })
+      const recorded: ActorSessionTransfer[] = []
+      let sessions = 0
+      let messages = 0
+      const result = await withMemoryLocal(() =>
+        executeFanoutRun({
+          directory: dir,
+          message: "Write both parts",
+          subtasks: [
+            { title: "Part A", message: "Create part-a.txt with the right answer", actor: "stub-good" },
+            { title: "Part B", message: "Create part-b.txt with the right answer", actor: "stub-good" },
+          ],
+          host: host(dir, recorded),
+          newFanoutID: () => "fan_test_000006",
+          newSessionID: () => `ses_fan_${++sessions}`,
+          newMessageID: () => `msg_fan_${++messages}`,
+        }),
+      )
+      expect(result.kind).toBe("completed")
+      if (result.kind !== "completed") return
+      expect(result.status).toBe("partial")
+      const [first, second] = result.subtasks
+      expect(first?.landed).toBe(true)
+      expect(first?.grade).toBe("verified")
+      expect(second?.landed).toBe(false)
+      // The per-run grade stays on the outcome; the rollback reason
+      // is what kept it out of the checkout.
+      expect(second?.grade).toBe("verified")
+      expect(second?.heldReason).toContain("rolled back")
+      expect(fs.existsSync(path.join(dir, "part-a.txt"))).toBe(true)
+      expect(fs.existsSync(path.join(dir, "part-b.txt"))).toBe(false)
+      expect(branches(dir)).toEqual([second?.branch])
+    },
+    60000,
+  )
+
+  test(
+    "when no prefix passes the combined check, nothing lands and every subtask holds",
+    async () => {
+      const dir = gitRepo()
+      const recorded: ActorSessionTransfer[] = []
+      let sessions = 0
+      let messages = 0
+      const result = await withMemoryLocal(() =>
+        executeFanoutRun({
+          directory: dir,
+          message: "Write both parts",
+          subtasks: [
+            { title: "Part A", message: "Create part-a.txt with an answer", actor: "stub-named-bad" },
+            { title: "Part B", message: "Create part-b.txt with an answer", actor: "stub-named-bad" },
+          ],
+          host: host(dir, recorded),
+          newFanoutID: () => "fan_test_000007",
+          newSessionID: () => `ses_fan_${++sessions}`,
+          newMessageID: () => `msg_fan_${++messages}`,
+        }),
+      )
+      expect(result.kind).toBe("completed")
+      if (result.kind !== "completed") return
+      expect(result.status).toBe("failed")
+      expect(result.subtasks.every((subtask) => !subtask.landed)).toBe(true)
+      expect(result.subtasks.every((subtask) => subtask.heldReason?.includes("rolled back"))).toBe(true)
+      expect(fs.existsSync(path.join(dir, "part-a.txt"))).toBe(false)
+      expect(fs.existsSync(path.join(dir, "part-b.txt"))).toBe(false)
+      expect(branches(dir)).toEqual(result.subtasks.map((subtask) => subtask.branch))
+      expect(result.summaryTransfer.info.outcome).toBe("failed")
+    },
+    60000,
+  )
+
+  test(
+    "with no detectable check, merged subtasks land attested",
+    async () => {
+      const dir = gitRepo({ testScript: false })
+      const recorded: ActorSessionTransfer[] = []
+      let sessions = 0
+      let messages = 0
+      const result = await withMemoryLocal(() =>
+        executeFanoutRun({
+          directory: dir,
+          message: "Write both parts",
+          subtasks: [
+            { title: "Part A", message: "Create part-a.txt with the right answer", actor: "stub-good" },
+            { title: "Part B", message: "Create part-b.txt with the right answer", actor: "stub-good" },
+          ],
+          host: host(dir, recorded),
+          newFanoutID: () => "fan_test_000008",
+          newSessionID: () => `ses_fan_${++sessions}`,
+          newMessageID: () => `msg_fan_${++messages}`,
+        }),
+      )
+      expect(result.kind).toBe("completed")
+      if (result.kind !== "completed") return
+      expect(result.status).toBe("succeeded")
+      expect(result.subtasks.map((subtask) => subtask.grade)).toEqual(["attested", "attested"])
+      expect(result.subtasks.every((subtask) => subtask.landed)).toBe(true)
+      expect(fs.existsSync(path.join(dir, "part-a.txt"))).toBe(true)
+      expect(fs.existsSync(path.join(dir, "part-b.txt"))).toBe(true)
+      expect(branches(dir)).toEqual([])
+    },
+    60000,
+  )
+
+  test(
+    "a subtask whose branch conflicts with an earlier merge holds while the first lands",
+    async () => {
+      const dir = gitRepo()
+      const recorded: ActorSessionTransfer[] = []
+      let sessions = 0
+      let messages = 0
+      const result = await withMemoryLocal(() =>
+        executeFanoutRun({
+          directory: dir,
+          message: "Rewrite the readme twice",
+          subtasks: [
+            { title: "Readme alpha", message: "Set the README to content-alpha", actor: "stub-readme" },
+            { title: "Readme beta", message: "Set the README to content-beta", actor: "stub-readme" },
+          ],
+          host: host(dir, recorded),
+          newFanoutID: () => "fan_test_000009",
+          newSessionID: () => `ses_fan_${++sessions}`,
+          newMessageID: () => `msg_fan_${++messages}`,
+        }),
+      )
+      expect(result.kind).toBe("completed")
+      if (result.kind !== "completed") return
+      expect(result.status).toBe("partial")
+      const [alpha, beta] = result.subtasks
+      expect(alpha?.landed).toBe(true)
+      expect(beta?.landed).toBe(false)
+      expect(beta?.heldReason).toContain("conflicts")
+      expect(fs.readFileSync(path.join(dir, "README.md"), "utf8")).toContain("content: alpha")
+      expect(branches(dir)).toEqual([beta?.branch])
+    },
+    60000,
+  )
+
   test("a dirty working tree and a single subtask refuse before anything runs", async () => {
     const dir = gitRepo()
     fs.writeFileSync(path.join(dir, "README.md"), "fixture\nuncommitted work\n")
@@ -280,5 +519,24 @@ describe("parseFanoutProposal", () => {
     ])
     expect(parseFanoutProposal("no json here")).toBeUndefined()
     expect(parseFanoutProposal(JSON.stringify({ subtasks: [{ title: "A", message: "B", actor: "codex" }] }))).toBeUndefined()
+  })
+
+  test("reads a split wrapped in prose or sitting behind another fenced block", () => {
+    const split = {
+      subtasks: [
+        { title: "API", message: "Build the API", actor: "codex" },
+        { title: "UI", message: "Build the UI", actor: "cursor" },
+      ],
+    }
+    // Bare JSON between prose paragraphs (the live 2026-12-02 failure shape).
+    const prose = ["Sure, here is how I would split it:", JSON.stringify(split), "Let me know if that works."].join("\n\n")
+    expect(parseFanoutProposal(prose)).toEqual(split.subtasks)
+    // A fenced code block first, the split's fenced block second.
+    const twoBlocks = ["```ts", "const x = 1", "```", "```json", JSON.stringify(split), "```"].join("\n")
+    expect(parseFanoutProposal(twoBlocks)).toEqual(split.subtasks)
+    // Wrong keys stay refused even when the JSON itself is clean.
+    expect(
+      parseFanoutProposal(JSON.stringify({ tasks: [{ name: "A", prompt: "B", agent: "codex" }, { name: "C", prompt: "D", agent: "codex" }] })),
+    ).toBeUndefined()
   })
 })

@@ -8,6 +8,8 @@ export type MapNode = {
   kind?: string
   sourceFile?: string
   fileType?: string
+  /** Graphify community id, when the graph document carries one. */
+  community?: number
 }
 
 export type MapEdge = {
