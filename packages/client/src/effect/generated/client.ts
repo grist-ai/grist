@@ -285,6 +285,10 @@ import type {
   GristActorRunOutput,
   GristActorListInput,
   GristActorListOutput,
+  GristFanoutRunInput,
+  GristFanoutRunOutput,
+  GristFanoutProposeInput,
+  GristFanoutProposeOutput,
   GristConversationListInput,
   GristConversationListOutput,
   GristConversationCreateInput,
@@ -1702,6 +1706,27 @@ const EndpointGristActorList = (raw: RawClient["server.grist"]) => (input?: Gris
     raw["grist.actor.list"]({ query: { location: input?.["location"] } }).pipe(Effect.mapError(mapClientError)),
   )
 
+const EndpointGristFanoutRun = (raw: RawClient["server.grist"]) => (input: GristFanoutRunInput) =>
+  preserveEffect<GristFanoutRunOutput>()(
+    raw["grist.fanout.run"]({
+      query: { location: input["location"] },
+      payload: {
+        message: input["message"],
+        conversationID: input["conversationID"],
+        title: input["title"],
+        subtasks: input["subtasks"],
+      },
+    }).pipe(Effect.mapError(mapClientError)),
+  )
+
+const EndpointGristFanoutPropose = (raw: RawClient["server.grist"]) => (input: GristFanoutProposeInput) =>
+  preserveEffect<GristFanoutProposeOutput>()(
+    raw["grist.fanout.propose"]({
+      query: { location: input["location"] },
+      payload: { message: input["message"], conversationID: input["conversationID"], title: input["title"] },
+    }).pipe(Effect.mapError(mapClientError)),
+  )
+
 const EndpointGristConversationList = (raw: RawClient["server.grist"]) => (input?: GristConversationListInput) =>
   preserveEffect<GristConversationListOutput>()(
     raw["grist.conversation.list"]({ query: { location: input?.["location"] } }).pipe(Effect.mapError(mapClientError)),
@@ -1736,6 +1761,7 @@ const adaptGroupGrist = (raw: RawClient["server.grist"]) => ({
     },
   },
   actor: { run: EndpointGristActorRun(raw), list: EndpointGristActorList(raw) },
+  fanout: { run: EndpointGristFanoutRun(raw), propose: EndpointGristFanoutPropose(raw) },
   conversation: {
     list: EndpointGristConversationList(raw),
     create: EndpointGristConversationCreate(raw),

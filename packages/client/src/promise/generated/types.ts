@@ -354,6 +354,25 @@ export type GristActor = {
   available: boolean
 }
 
+export type GristFanoutSubtaskResult = {
+  index: number | "Infinity" | "-Infinity" | "NaN"
+  title: string
+  actor: string
+  driver?: string
+  branch: string
+  sessionID?: string
+  status: "succeeded" | "failed" | "interrupted" | "refused"
+  grade?: "verified" | "attested" | "failed"
+  landed: boolean
+  heldReason?: string
+  text?: string
+  error?: string
+  startedAt: number | "Infinity" | "-Infinity" | "NaN"
+  endedAt: number | "Infinity" | "-Infinity" | "NaN"
+}
+
+export type GristFanoutSubtask = { title: string; message: string; actor: string }
+
 export type ConversationStatus = "active" | "done" | "archived"
 
 export type WebSearchID = string
@@ -965,6 +984,15 @@ export type EnvironmentCheckpoint = {
 }
 
 export type GristActorList = { actors: Array<GristActor> }
+
+export type GristFanoutRunResult = {
+  fanoutID: string
+  conversationID: string
+  status: "succeeded" | "partial" | "failed"
+  subtasks: Array<GristFanoutSubtaskResult>
+}
+
+export type GristFanoutProposal = { conversationID: string; sessionID: string; subtasks: Array<GristFanoutSubtask> }
 
 export type ConversationInfo = {
   id: ConversationID
@@ -7173,6 +7201,49 @@ export type GristActorListInput = {
 }
 
 export type GristActorListOutput = GristActorList
+
+export type GristFanoutRunInput = {
+  readonly location?: { readonly location?: { readonly directory?: string | undefined } | undefined }["location"]
+  readonly message: {
+    readonly message: string
+    readonly conversationID?: string
+    readonly title?: string
+    readonly subtasks: ReadonlyArray<{ readonly title: string; readonly message: string; readonly actor: string }>
+  }["message"]
+  readonly conversationID?: {
+    readonly message: string
+    readonly conversationID?: string
+    readonly title?: string
+    readonly subtasks: ReadonlyArray<{ readonly title: string; readonly message: string; readonly actor: string }>
+  }["conversationID"]
+  readonly title?: {
+    readonly message: string
+    readonly conversationID?: string
+    readonly title?: string
+    readonly subtasks: ReadonlyArray<{ readonly title: string; readonly message: string; readonly actor: string }>
+  }["title"]
+  readonly subtasks: {
+    readonly message: string
+    readonly conversationID?: string
+    readonly title?: string
+    readonly subtasks: ReadonlyArray<{ readonly title: string; readonly message: string; readonly actor: string }>
+  }["subtasks"]
+}
+
+export type GristFanoutRunOutput = GristFanoutRunResult
+
+export type GristFanoutProposeInput = {
+  readonly location?: { readonly location?: { readonly directory?: string | undefined } | undefined }["location"]
+  readonly message: { readonly message: string; readonly conversationID?: string; readonly title?: string }["message"]
+  readonly conversationID?: {
+    readonly message: string
+    readonly conversationID?: string
+    readonly title?: string
+  }["conversationID"]
+  readonly title?: { readonly message: string; readonly conversationID?: string; readonly title?: string }["title"]
+}
+
+export type GristFanoutProposeOutput = GristFanoutProposal
 
 export type GristConversationListInput = {
   readonly location?: { readonly location?: { readonly directory?: string | undefined } | undefined }["location"]

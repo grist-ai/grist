@@ -120,6 +120,65 @@ export const GristActorList = Schema.Struct({
   actors: Schema.Array(GristActor),
 }).annotate({ identifier: "Grist.ActorList" })
 
+export const GristFanoutSubtask = Schema.Struct({
+  title: Schema.String,
+  message: Schema.String,
+  actor: Schema.String,
+}).annotate({ identifier: "Grist.FanoutSubtask" })
+
+const FanoutRunPayload = Schema.Struct({
+  message: Schema.String,
+  conversationID: optional(Schema.String),
+  title: optional(Schema.String),
+  subtasks: Schema.Array(GristFanoutSubtask),
+})
+
+const FanoutProposePayload = Schema.Struct({
+  message: Schema.String,
+  conversationID: optional(Schema.String),
+  title: optional(Schema.String),
+})
+
+/**
+ * A drafted split (S-FAN2, D-FAN2): the native session's proposed
+ * subtasks for one prompt, returned for the user to review and edit
+ * before anything runs. Nothing has executed at this point.
+ */
+export const GristFanoutProposal = Schema.Struct({
+  conversationID: Schema.String,
+  sessionID: Schema.String,
+  subtasks: Schema.Array(GristFanoutSubtask),
+}).annotate({ identifier: "Grist.FanoutProposal" })
+
+/**
+ * One subtask of a fan-out's lineage (S-FAN2): who ran it, how Grist
+ * graded it, and whether its work landed in the project checkout or
+ * is held on its branch for review.
+ */
+export const GristFanoutSubtaskResult = Schema.Struct({
+  index: Schema.Number,
+  title: Schema.String,
+  actor: Schema.String,
+  driver: optional(Schema.String),
+  branch: Schema.String,
+  sessionID: optional(Schema.String),
+  status: Schema.Literals(["succeeded", "failed", "interrupted", "refused"]),
+  grade: optional(Schema.Literals(["verified", "attested", "failed"])),
+  landed: Schema.Boolean,
+  heldReason: optional(Schema.String),
+  text: optional(Schema.String),
+  error: optional(Schema.String),
+  startedAt: Schema.Number,
+  endedAt: Schema.Number,
+}).annotate({ identifier: "Grist.FanoutSubtaskResult" })
+
+export const GristFanoutRunResult = Schema.Struct({
+  fanoutID: Schema.String,
+  conversationID: Schema.String,
+  status: Schema.Literals(["succeeded", "partial", "failed"]),
+  subtasks: Schema.Array(GristFanoutSubtaskResult),
+}).annotate({ identifier: "Grist.FanoutRunResult" })
+
 const ConversationCreatePayload = Schema.Struct({
   title: optional(Schema.String),
   createdBy: optional(Schema.String),
@@ -332,6 +391,40 @@ export const GristGroup = HttpApiGroup.make("server.grist")
           summary: "List available actors",
           description:
             "Every actor a run could name in the requested location (S-FAN1): the registrations (team sync journal first, then the materialized definition files — the CLI actors list composition) followed by the built-in Tier 1 actors they do not shadow, each with its availability on this machine. Uninstalled built-ins are included with available: false and the missing command named, so the app can show them greyed instead of failing a run to discover it.",
+        }),
+      ),
+  )
+  .add(
+    HttpApiEndpoint.post("grist.fanout.run", "/api/grist/fanout-run", {
+      query: LocationQuery,
+      payload: FanoutRunPayload,
+      success: GristFanoutRunResult,
+      error: InvalidRequestError,
+    })
+      .annotateMerge(locationQueryOpenApi)
+      .annotateMerge(
+        OpenApi.annotations({
+          identifier: "grist.fanout.run",
+          summary: "Run a split fan-out",
+          description:
+            "Execute an approved split (S-FAN2): each subtask runs through the actor-run spine in its own git worktree, in parallel, posting its settled session into the one conversation; Grist grades every subtask by re-running the repo's check in its worktree, then merges the verified (or attested) subtasks back in order. A subtask that fails, errors, or conflicts is held — its branch is kept for review — and the fan-out reads partial or failed rather than succeeded. The call blocks until every subtask settles, like the native prompt. A dirty working tree, a non-git project, and a split of fewer than two or more than five subtasks are refused up front.",
+        }),
+      ),
+  )
+  .add(
+    HttpApiEndpoint.post("grist.fanout.propose", "/api/grist/fanout-propose", {
+      query: LocationQuery,
+      payload: FanoutProposePayload,
+      success: GristFanoutProposal,
+      error: InvalidRequestError,
+    })
+      .annotateMerge(locationQueryOpenApi)
+      .annotateMerge(
+        OpenApi.annotations({
+          identifier: "grist.fanout.propose",
+          summary: "Draft a fan-out split",
+          description:
+            "Draft a split for one prompt (S-FAN2, D-FAN2): a native session generates the proposed subtasks (title, self-contained instruction, and an actor chosen from the ones available on this machine) without running anything and without entering the conversation's history. The draft returns for the user to review and edit; only an approved split goes to the fan-out run endpoint. A reply that does not parse as a usable split is a request error, as is a machine with no actor available.",
         }),
       ),
   )

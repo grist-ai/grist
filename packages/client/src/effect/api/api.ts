@@ -2362,6 +2362,51 @@ export type GristActorListOutput = {
 }
 export type GristActorListOperation<E = never> = (input?: GristActorListInput) => Effect.Effect<GristActorListOutput, E>
 
+export type GristFanoutRunInput = {
+  readonly location?: { readonly directory?: string | undefined } | undefined
+  readonly message: string
+  readonly conversationID?: string | undefined
+  readonly title?: string | undefined
+  readonly subtasks: ReadonlyArray<{ readonly title: string; readonly message: string; readonly actor: string }>
+}
+export type GristFanoutRunOutput = {
+  readonly fanoutID: string
+  readonly conversationID: string
+  readonly status: "succeeded" | "partial" | "failed"
+  readonly subtasks: ReadonlyArray<{
+    readonly index: number
+    readonly title: string
+    readonly actor: string
+    readonly driver?: string | undefined
+    readonly branch: string
+    readonly sessionID?: string | undefined
+    readonly status: "succeeded" | "failed" | "interrupted" | "refused"
+    readonly grade?: "verified" | "attested" | "failed" | undefined
+    readonly landed: boolean
+    readonly heldReason?: string | undefined
+    readonly text?: string | undefined
+    readonly error?: string | undefined
+    readonly startedAt: number
+    readonly endedAt: number
+  }>
+}
+export type GristFanoutRunOperation<E = never> = (input: GristFanoutRunInput) => Effect.Effect<GristFanoutRunOutput, E>
+
+export type GristFanoutProposeInput = {
+  readonly location?: { readonly directory?: string | undefined } | undefined
+  readonly message: string
+  readonly conversationID?: string | undefined
+  readonly title?: string | undefined
+}
+export type GristFanoutProposeOutput = {
+  readonly conversationID: string
+  readonly sessionID: string
+  readonly subtasks: ReadonlyArray<{ readonly title: string; readonly message: string; readonly actor: string }>
+}
+export type GristFanoutProposeOperation<E = never> = (
+  input: GristFanoutProposeInput,
+) => Effect.Effect<GristFanoutProposeOutput, E>
+
 export type GristConversationListInput = { readonly location?: { readonly directory?: string | undefined } | undefined }
 export type GristConversationListOutput = { readonly conversations: ReadonlyArray<Conversation.Info> }
 export type GristConversationListOperation<E = never> = (
@@ -2425,6 +2470,7 @@ export interface GristApi<E = never> {
     }
   }
   readonly actor: { readonly run: GristActorRunOperation<E>; readonly list: GristActorListOperation<E> }
+  readonly fanout: { readonly run: GristFanoutRunOperation<E>; readonly propose: GristFanoutProposeOperation<E> }
   readonly conversation: {
     readonly list: GristConversationListOperation<E>
     readonly create: GristConversationCreateOperation<E>

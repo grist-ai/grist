@@ -15,11 +15,15 @@ import {
   createFileStore,
   createGraphifyProvider,
   executeActorRun,
+  executeFanoutRun,
+  fanoutProposalPrompt,
   listAvailableActors,
   loadGraphifyDocument,
   memoryForConversation,
+  parseFanoutProposal,
   postedStream,
   summarizeGraph,
+  type ActorSessionTransfer,
 } from "@grist-ai/logic"
 import { Effect, Schema } from "effect"
 import { HttpApiBuilder, HttpApiSchema } from "effect/http-api"
@@ -159,6 +163,191 @@ export const GristHandler = HttpApiBuilder.group(Api, "server.grist", (handlers)
             grade: result.grade,
             ...(result.text !== undefined ? { text: result.text } : {}),
             ...(result.error !== undefined ? { error: result.error } : {}),
+          }
+        }),
+      )
+      .handle("grist.fanout.propose", (ctx) =>
+        Effect.gen(function* () {
+          const location = yield* Location.Service
+          const directory = location.project.directory
+          const actors = yield* Effect.promise(() => listAvailableActors(directory))
+          const available = actors.filter((actor) => actor.available).map((actor) => actor.name)
+          if (available.length === 0)
+            return yield* new InvalidRequestError({
+              message: "No actor is available on this machine — install an agent CLI (Codex, Cursor, Antigravity, …) before fanning out",
+            })
+          const conversation =
+            ctx.payload.conversationID !== undefined
+              ? yield* conversations
+                  .get(Conversation.ID.make(ctx.payload.conversationID))
+                  .pipe(
+                    Effect.flatMap((found) =>
+                      found && found.projectID === location.project.id
+                        ? Effect.succeed(found)
+                        : Effect.fail(
+                            new InvalidRequestError({ message: `Conversation not found: ${ctx.payload.conversationID}` }),
+                          ),
+                    ),
+                  )
+              : yield* conversations
+                  .create({
+                    projectID: location.project.id,
+                    title: ctx.payload.title ?? ctx.payload.message.split("\n")[0]?.slice(0, 80) ?? "Fan-out",
+                  })
+                  .pipe(Effect.mapError(conversationError))
+          // The draft is generated against the conversation's latest
+          // session when one exists (generate does not enter its
+          // history); a fresh conversation gets a session of its own,
+          // which the subtask sessions then join.
+          const existing = conversation.sessionIDs.at(-1)
+          const sessionID = existing
+            ? existing
+            : (yield* sessionService
+                .create({
+                  location: { directory: AbsolutePath.make(directory) },
+                  conversationID: conversation.id,
+                  title: "Fan-out split",
+                })
+                .pipe(
+                  Effect.mapError(
+                    () => new InvalidRequestError({ message: "Could not create a session to draft the split" }),
+                  ),
+                )).id
+          const text = yield* sessionService
+            .generate({ sessionID, prompt: fanoutProposalPrompt(ctx.payload.message, available) })
+            .pipe(
+              Effect.mapError(
+                (error) =>
+                  new InvalidRequestError({
+                    message: `The drafting session failed: ${error instanceof Error ? error.message : "unknown error"}`,
+                  }),
+              ),
+            )
+          const subtasks = parseFanoutProposal(text)
+          if (!subtasks)
+            return yield* new InvalidRequestError({
+              message: "The drafting session did not return a usable split — try again, or rephrase the task",
+            })
+          return { conversationID: conversation.id, sessionID, subtasks }
+        }),
+      )
+      .handle("grist.fanout.run", (ctx) =>
+        Effect.gen(function* () {
+          const location = yield* Location.Service
+          const directory = location.project.directory
+          // The fan-out engine is promise-based like the spine; the
+          // host hooks bridge through the request's own context, and
+          // each settled subtask session is recorded through the
+          // transfer service as it completes.
+          const run = Effect.runPromiseWith(yield* Effect.context())
+          const importOne = (raw: ActorSessionTransfer) =>
+            Schema.decodeUnknownEffect(SessionTransfer.Data)(raw).pipe(
+              Effect.mapError(
+                () => new InvalidRequestError({ message: "Could not record the fan-out session" }),
+              ),
+              Effect.flatMap((data) =>
+                transfer
+                  .import({
+                    data: { info: data.info, messages: data.messages },
+                    location: { directory: AbsolutePath.make(directory) },
+                  })
+                  .pipe(
+                    Effect.mapError(
+                      (error) =>
+                        new InvalidRequestError({
+                          message: `Could not record the fan-out session: ${error instanceof Error ? error.message : "unknown error"}`,
+                        }),
+                    ),
+                  ),
+              ),
+            )
+          const result = yield* Effect.tryPromise({
+            try: () =>
+              executeFanoutRun({
+                directory,
+                message: ctx.payload.message,
+                ...(ctx.payload.conversationID !== undefined ? { conversationID: ctx.payload.conversationID } : {}),
+                ...(ctx.payload.title !== undefined ? { title: ctx.payload.title } : {}),
+                subtasks: ctx.payload.subtasks.map((subtask) => ({
+                  title: subtask.title,
+                  message: subtask.message,
+                  actor: subtask.actor,
+                })),
+                newFanoutID: () => SessionID.create(),
+                newSessionID: () => SessionID.create(),
+                newMessageID: () => SessionMessage.ID.create(),
+                host: {
+                  projectID: location.project.id,
+                  recordDirectory: directory,
+                  resolveConversation: ({ conversationID, title }) =>
+                    run(
+                      Effect.gen(function* () {
+                        if (conversationID !== undefined) {
+                          const found = yield* conversations.get(Conversation.ID.make(conversationID))
+                          if (!found || found.projectID !== location.project.id)
+                            return { error: `Conversation not found: ${conversationID}` }
+                          return { id: found.id, title: found.title }
+                        }
+                        const created = yield* conversations
+                          .create({ projectID: location.project.id, title })
+                          .pipe(Effect.mapError(conversationError))
+                        return { id: created.id, title: created.title }
+                      }).pipe(
+                        Effect.catch((error) =>
+                          Effect.succeed({
+                            error: error instanceof InvalidRequestError ? error.message : "Conversation could not be resolved",
+                          }),
+                        ),
+                      ),
+                    ),
+                  conversationView: (conversationID) =>
+                    run(
+                      Effect.gen(function* () {
+                        const conversation = yield* conversations.get(Conversation.ID.make(conversationID))
+                        if (!conversation) return undefined
+                        const sessions = yield* Effect.forEach(conversation.sessionIDs, (sessionID) =>
+                          Effect.gen(function* () {
+                            const messages = yield* conversations.messages({ sessionID })
+                            const info = yield* Effect.option(sessionService.get(sessionID))
+                            const actorValue = info._tag === "Some" ? info.value.metadata?.actor : undefined
+                            const gradeValue = info._tag === "Some" ? info.value.metadata?.outcome_grade : undefined
+                            return {
+                              sessionID,
+                              actor: typeof actorValue === "string" && actorValue ? actorValue : undefined,
+                              outcomeGrade: (["verified", "attested", "failed"] as const).find(
+                                (grade) => grade === gradeValue,
+                              ),
+                              messages,
+                            }
+                          }),
+                        )
+                        const store = createFileStore({ cwd: directory })
+                        const records = yield* Effect.promise(() => store.list!())
+                        return {
+                          stream: postedStream(sessions),
+                          memory: memoryForConversation(records, conversation.sessionIDs),
+                        }
+                      }).pipe(Effect.catch(() => Effect.succeed(undefined))),
+                    ),
+                  recordTransfer: async (transferData) => {
+                    await run(importOne(transferData))
+                  },
+                },
+              }),
+            catch: (error) =>
+              new InvalidRequestError({
+                message: error instanceof Error ? error.message : "Fan-out failed",
+              }),
+          })
+          if (result.kind === "error") return yield* new InvalidRequestError({ message: result.message })
+          // The lineage summary session lands last, after every
+          // subtask session the engine handed to recordTransfer.
+          yield* importOne(result.summaryTransfer)
+          return {
+            fanoutID: result.fanoutID,
+            conversationID: result.conversationID,
+            status: result.status,
+            subtasks: result.subtasks,
           }
         }),
       )

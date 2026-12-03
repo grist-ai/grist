@@ -1,0 +1,450 @@
+import { spawnSync } from "node:child_process"
+import fs from "node:fs"
+import path from "node:path"
+import { executeActorRun, type ActorRunHost, type ActorSessionTransfer } from "./actor-run.js"
+import { commitAttemptWorktree } from "./attempt-git.js"
+import type { OutcomeGrade } from "./handoff.js"
+import { createMemoryStore } from "./memory/index.js"
+import { containerForDirectory } from "./memory/team-objects.js"
+
+/**
+ * S-FAN2 — Split fan-out: one prompt, decomposed into subtasks, each
+ * executed by an actor in parallel in its own git worktree, each
+ * graded by the same spine a single actor run uses (S-FAN0), and
+ * merged back under the D-FAN3 policy:
+ *
+ * - a subtask whose run succeeded and graded verified or attested
+ *   lands: its work is committed to its branch and merged into the
+ *   project checkout, in subtask order;
+ * - a subtask that failed its check, errored, was refused, or whose
+ *   branch conflicts with what landed before it HOLDS: its work is
+ *   committed to its branch and the branch is kept for review, the
+ *   worktree is removed;
+ * - the fan-out as a whole reads "succeeded" only when every subtask
+ *   landed — a thread cannot close succeeded while any subtask is
+ *   held.
+ *
+ * The spine grades inside the worktree (its git snapshot, its check
+ * command), so a grade here means exactly what a grade means for a
+ * single run. Memory follows the attempts ethic (S-ENV3): only
+ * landed subtasks migrate their captured records into the project's
+ * store; a held subtask's records stay unpromoted until its branch
+ * is adopted, which is review-surface work, not this module's.
+ *
+ * Worktrees branch from the project checkout's HEAD, so uncommitted
+ * work in the main tree is not part of any subtask's base and a
+ * merge back could collide with it: a dirty tree (outside `.grist`
+ * state) refuses up front rather than landing on top of work nobody
+ * can see.
+ *
+ * Registered (team) actors resolve in a subtask worktree because the
+ * fan-out copies the main checkout's materialized definition dirs
+ * (`.grist/team`, `.grist/team-global`) into each fresh worktree;
+ * without that copy only built-in actors would resolve there.
+ */
+
+export const MAX_FANOUT_SUBTASKS = 5
+
+export type FanoutSubtaskInput = {
+  title: string
+  message: string
+  actor: string
+}
+
+export type FanoutSubtaskOutcome = {
+  index: number
+  title: string
+  actor: string
+  driver?: string
+  branch: string
+  sessionID?: string
+  /** succeeded/failed/interrupted come from the run itself; refused
+   * means the spine declined before anything spawned (unknown or
+   * policy-denied actor, missing CLI). */
+  status: "succeeded" | "failed" | "interrupted" | "refused"
+  grade?: OutcomeGrade
+  landed: boolean
+  /** Why a subtask that ran did not land (failed check, merge
+   * conflict, run error). Absent for landed and refused subtasks —
+   * a refusal carries its reason in `error`. */
+  heldReason?: string
+  text?: string
+  error?: string
+  startedAt: number
+  endedAt: number
+}
+
+export type FanoutHost = ActorRunHost & {
+  /** Record one settled subtask session (the spine's transfer). The
+   * host imports it exactly as it does for a single actor run. */
+  recordTransfer: (transfer: ActorSessionTransfer) => Promise<void>
+}
+
+export type FanoutRunRequest = {
+  directory: string
+  /** The original prompt the split decomposes — titles the
+   * conversation and the summary session. */
+  message: string
+  conversationID?: string
+  title?: string
+  subtasks: FanoutSubtaskInput[]
+  host: FanoutHost
+  newFanoutID: () => string
+  newSessionID: () => string
+  newMessageID: () => string
+}
+
+export type FanoutRunResult =
+  | { kind: "error"; message: string }
+  | {
+      kind: "completed"
+      fanoutID: string
+      conversationID: string
+      status: "succeeded" | "partial" | "failed"
+      subtasks: FanoutSubtaskOutcome[]
+      /** The lineage as a settled session for the host to record in
+       * the conversation, after the subtask sessions. */
+      summaryTransfer: ActorSessionTransfer
+    }
+
+function git(directory: string, args: string[]): { status: number; stdout: string } {
+  const result = spawnSync("git", args, { cwd: directory, encoding: "utf8" })
+  return { status: result.status ?? 1, stdout: result.stdout ?? "" }
+}
+
+function slug(value: string): string {
+  return (
+    value
+      .toLowerCase()
+      .replace(/[^a-z0-9]+/g, "-")
+      .replace(/^-+|-+$/g, "")
+      .slice(0, 28)
+      .replace(/-+$/g, "") || "subtask"
+  )
+}
+
+/** Porcelain paths outside `.grist` state — the work a merge back
+ * could collide with. `.grist` is Grist's own bookkeeping (memory,
+ * handoff packets, the fan-out worktrees themselves) and never
+ * counts. */
+function dirtyPaths(directory: string): string[] {
+  const status = git(directory, ["status", "--porcelain=v1"])
+  if (status.status !== 0) return []
+  return status.stdout
+    .split("\n")
+    .filter((line) => line.length > 3)
+    .map((line) => line.slice(3).replace(/^"|"$/g, ""))
+    .filter((file) => file !== ".grist" && !file.startsWith(".grist/"))
+}
+
+export async function executeFanoutRun(input: FanoutRunRequest): Promise<FanoutRunResult> {
+  const directory = input.directory
+  const subtasks = input.subtasks.filter((subtask) => subtask.message.trim().length > 0)
+  if (subtasks.length < 2)
+    return {
+      kind: "error",
+      message: "A fan-out needs at least two subtasks with messages — for one subtask, run the actor directly",
+    }
+  if (subtasks.length > MAX_FANOUT_SUBTASKS)
+    return {
+      kind: "error",
+      message: `A fan-out is capped at ${MAX_FANOUT_SUBTASKS} subtasks (got ${subtasks.length}) — split the work into two fan-outs instead`,
+    }
+  const missingActor = subtasks.find((subtask) => !subtask.actor?.trim())
+  if (missingActor)
+    return { kind: "error", message: `Subtask "${missingActor.title}" names no actor — every subtask runs on a named actor` }
+
+  const head = git(directory, ["rev-parse", "HEAD"])
+  if (head.status !== 0)
+    return { kind: "error", message: "Fan-out needs a git repository with at least one commit — subtasks branch from HEAD" }
+  const dirty = dirtyPaths(directory)
+  if (dirty.length > 0)
+    return {
+      kind: "error",
+      message:
+        `Fan-out branches from HEAD and merges back in order, so the working tree must be clean first (commit or stash). Uncommitted: ${dirty.slice(0, 5).join(", ")}` +
+        (dirty.length > 5 ? ` (and ${dirty.length - 5} more)` : ""),
+    }
+
+  const conversation = await input.host.resolveConversation({
+    ...(input.conversationID !== undefined ? { conversationID: input.conversationID } : {}),
+    title: input.title ?? input.message.split("\n")[0]?.slice(0, 80) ?? "Fan-out",
+  })
+  if ("error" in conversation) return { kind: "error", message: conversation.error }
+  const conversationID = conversation.id
+
+  const fanoutID = input.newFanoutID()
+  const short = fanoutID.replace(/[^a-z0-9]/gi, "").slice(-6).toLowerCase() || "fanout"
+  const workRoot = path.join(directory, ".grist", "fanout", short)
+  const branches = subtasks.map(
+    (subtask, index) => `grist/fanout-${short}-${index + 1}-${slug(subtask.title)}`,
+  )
+  const worktrees = subtasks.map((_, index) => path.join(workRoot, `${index + 1}`))
+
+  // Create every worktree before anything runs: a creation failure
+  // refuses the whole fan-out with nothing spawned and nothing to
+  // clean beyond the worktrees already made.
+  fs.mkdirSync(workRoot, { recursive: true })
+  const created: number[] = []
+  for (const [index, worktree] of worktrees.entries()) {
+    const made = git(directory, ["worktree", "add", "-b", branches[index]!, worktree, "HEAD"])
+    if (made.status !== 0) {
+      for (const done of created) git(directory, ["worktree", "remove", "--force", worktrees[done]!])
+      for (const done of created) git(directory, ["branch", "-D", branches[done]!])
+      fs.rmSync(workRoot, { recursive: true, force: true })
+      return { kind: "error", message: `Could not create the worktree for subtask ${index + 1} ("${subtasks[index]!.title}")` }
+    }
+    created.push(index)
+    // Materialized actor definitions live as untracked files in the
+    // main checkout; copy them in so registered actors resolve in
+    // the worktree exactly as they do at the root.
+    for (const state of ["team", "team-global"]) {
+      const source = path.join(directory, ".grist", state)
+      if (fs.existsSync(source)) fs.cpSync(source, path.join(worktree, ".grist", state), { recursive: true })
+    }
+  }
+
+  // Run every subtask in parallel through the single-run spine, each
+  // in its own worktree, all posting into the one conversation. The
+  // spine grades each run against its worktree before returning.
+  const outcomes = await Promise.all(
+    subtasks.map(async (subtask, index): Promise<FanoutSubtaskOutcome> => {
+      const startedAt = Date.now()
+      const base: FanoutSubtaskOutcome = {
+        index,
+        title: subtask.title,
+        actor: subtask.actor,
+        branch: branches[index]!,
+        status: "refused",
+        landed: false,
+        startedAt,
+        endedAt: startedAt,
+      }
+      const result = await executeActorRun({
+        directory: worktrees[index]!,
+        actor: subtask.actor,
+        message: subtask.message,
+        conversationID,
+        title: subtask.title,
+        newSessionID: input.newSessionID,
+        newMessageID: input.newMessageID,
+        host: { ...input.host, recordDirectory: worktrees[index]! },
+      }).catch((error: unknown) => ({
+        kind: "error" as const,
+        message: error instanceof Error ? error.message : "the run failed to start",
+      }))
+      const endedAt = Date.now()
+      if (result.kind === "error") return { ...base, error: result.message, endedAt }
+      await input.host.recordTransfer(result.transfer).catch(() => undefined)
+      return {
+        ...base,
+        driver: result.driver,
+        sessionID: result.sessionID,
+        status: result.status,
+        grade: result.grade,
+        ...(result.text !== undefined ? { text: result.text } : {}),
+        ...(result.error !== undefined ? { error: result.error } : {}),
+        endedAt,
+      }
+    }),
+  )
+
+  // Settle in subtask order: commit each worktree's work to its
+  // branch, then land or hold per the merge policy. Sequential on
+  // purpose — each merge changes the base the next one lands on.
+  for (const outcome of outcomes) {
+    const worktree = worktrees[outcome.index]!
+    if (outcome.status !== "refused") {
+      commitAttemptWorktree(worktree, `grist: fan-out ${short} subtask ${outcome.index + 1} (${outcome.grade ?? outcome.status})`)
+      const landable = outcome.status === "succeeded" && (outcome.grade === "verified" || outcome.grade === "attested")
+      if (landable) {
+        const merge = git(directory, ["merge", "--no-edit", outcome.branch])
+        if (merge.status === 0) {
+          outcome.landed = true
+          await migrateLandedMemory({ from: worktree, to: directory }).catch(() => undefined)
+        } else {
+          git(directory, ["merge", "--abort"])
+          outcome.heldReason = "its branch conflicts with a subtask that landed before it — kept for review"
+        }
+      } else {
+        outcome.heldReason =
+          outcome.status !== "succeeded"
+            ? `the run ${outcome.status}${outcome.error ? `: ${outcome.error}` : ""} — branch kept for review`
+            : "Grist re-ran the repo's check and it failed — branch kept for review"
+      }
+    }
+    git(directory, ["worktree", "remove", "--force", worktree])
+    // Branch deletion comes after worktree removal: git refuses to
+    // delete a branch that is still checked out somewhere.
+    if (outcome.landed) git(directory, ["branch", "-d", outcome.branch])
+    if (outcome.status === "refused") git(directory, ["branch", "-D", outcome.branch])
+  }
+  fs.rmSync(workRoot, { recursive: true, force: true })
+  // The shared fan-out parent goes too when this was the last one in
+  // it (rmdir only succeeds on an empty directory).
+  try {
+    fs.rmdirSync(path.dirname(workRoot))
+  } catch {}
+
+  const landed = outcomes.filter((outcome) => outcome.landed).length
+  const status = landed === outcomes.length ? "succeeded" : landed > 0 ? "partial" : "failed"
+  const summaryTransfer = buildSummaryTransfer(input, { fanoutID, conversationID, status, outcomes })
+  return { kind: "completed", fanoutID, conversationID, status, subtasks: outcomes, summaryTransfer }
+}
+
+/**
+ * A landed subtask's graded memory records join the project's store
+ * (the attempts ethic: only landed work distills). Migration goes
+ * through the store API, never file surgery, and re-remembers each
+ * record with its content and metadata — session id and grade ride
+ * in metadata, so the project's recall still attributes them.
+ * Best-effort throughout: memory never sinks a landed merge.
+ */
+async function migrateLandedMemory(input: { from: string; to: string }): Promise<void> {
+  const from = createMemoryStore({ cwd: input.from })
+  const to = createMemoryStore({ cwd: input.to })
+  if (!from?.list || !to) return
+  const existing = to.list ? await to.list().catch(() => []) : []
+  const seen = new Set(existing.map((record) => `${record.sessionID ?? ""}|${record.content}`))
+  // The record's own container names the worktree it was captured
+  // in; in the project's store it must carry the project's container
+  // or recall for this project will never surface it.
+  const container = containerForDirectory(input.to)
+  for (const record of await from.list()) {
+    if (seen.has(`${record.sessionID ?? ""}|${record.content}`)) continue
+    await to
+      .remember({
+        content: record.content,
+        container,
+        outcome: record.outcome,
+        weight: record.weight,
+        ...(record.sessionID ? { sessionID: record.sessionID } : {}),
+        metadata: record.metadata,
+      })
+      .catch(() => undefined)
+  }
+}
+
+function buildSummaryTransfer(
+  input: FanoutRunRequest,
+  settled: {
+    fanoutID: string
+    conversationID: string
+    status: "succeeded" | "partial" | "failed"
+    outcomes: FanoutSubtaskOutcome[]
+  },
+): ActorSessionTransfer {
+  const started = Math.min(...settled.outcomes.map((outcome) => outcome.startedAt))
+  const ended = Math.max(...settled.outcomes.map((outcome) => outcome.endedAt))
+  const outcome = settled.status === "succeeded" ? "succeeded" : "failed"
+  return {
+    info: {
+      id: input.newSessionID(),
+      projectID: input.host.projectID,
+      conversationID: settled.conversationID,
+      metadata: {
+        fanout: "true",
+        fanout_id: settled.fanoutID,
+        fanout_status: settled.status,
+        fanout_landed: `${settled.outcomes.filter((entry) => entry.landed).length}/${settled.outcomes.length}`,
+      },
+      cost: 0,
+      tokens: { input: 0, output: 0, reasoning: 0, cache: { read: 0, write: 0 } },
+      outcome,
+      time: { created: started, updated: ended, idle: ended },
+      title: input.title ?? input.message.split("\n")[0]?.slice(0, 80) ?? "Fan-out",
+      location: { directory: input.host.recordDirectory },
+    },
+    messages: [
+      { id: input.newMessageID(), type: "user", text: input.message, time: { created: started } },
+      {
+        id: input.newMessageID(),
+        type: "assistant",
+        agent: "grist",
+        model: { providerID: "grist", id: "fanout" },
+        content: [{ type: "text", text: formatFanoutSummary(settled) }],
+        tokens: { input: 0, output: 0, reasoning: 0, cache: { read: 0, write: 0 } },
+        time: { created: started, completed: ended },
+      },
+      { id: input.newMessageID(), type: "idle", outcome, time: { created: ended } },
+    ],
+  }
+}
+
+/** The lineage, one line per subtask: actor, grade, landed or held,
+ * and where the work lives. This is the summary session's text and
+ * the shape the app's lineage panel renders from the endpoint
+ * result. */
+export function formatFanoutSummary(settled: {
+  fanoutID: string
+  status: "succeeded" | "partial" | "failed"
+  outcomes: FanoutSubtaskOutcome[]
+}): string {
+  const landed = settled.outcomes.filter((outcome) => outcome.landed).length
+  const lines = [
+    settled.status === "succeeded"
+      ? `Fan-out complete: all ${settled.outcomes.length} subtasks landed.`
+      : settled.status === "partial"
+        ? `Fan-out partial: ${landed} of ${settled.outcomes.length} subtasks landed; the rest are held on their branches for review.`
+        : `Fan-out failed: no subtask landed. Branches are kept for review where a run produced work.`,
+  ]
+  for (const outcome of settled.outcomes) {
+    const parts = [`${outcome.index + 1}. ${outcome.title} — ${outcome.actor}`]
+    if (outcome.status === "refused") parts.push(`refused: ${outcome.error ?? "the run was refused"}`)
+    else {
+      parts.push(`grade ${outcome.grade ?? "ungraded"}`)
+      parts.push(
+        outcome.landed
+          ? `landed from ${outcome.branch}`
+          : `held: ${outcome.heldReason ?? "not landed"} (branch ${outcome.branch})`,
+      )
+    }
+    if (outcome.sessionID) parts.push(`session ${outcome.sessionID}`)
+    lines.push(parts.join(" · "))
+  }
+  return lines.join("\n")
+}
+
+/**
+ * D-FAN2 decomposition: the native session drafts the split, the
+ * user edits it before anything runs. The prompt asks for exactly
+ * the JSON shape `parseFanoutProposal` reads back — a fenced block,
+ * nothing else — and the parser is strict about the shape while
+ * tolerant of where in the reply the block sits.
+ */
+export function fanoutProposalPrompt(message: string, actors: readonly string[]): string {
+  return [
+    "Split the following task into 2 to 5 independent subtasks that different coding agents can execute in parallel, each in its own copy of this repository. Subtasks must not depend on each other's output. For each subtask give a short title, the complete self-contained instruction the agent should receive, and which actor should run it.",
+    actors.length > 0 ? `Available actors: ${actors.join(", ")}.` : "No actor list was provided; use the actor name \"codex\" for every subtask.",
+    "Reply with ONLY a fenced json block of this shape, no other text:",
+    "```json",
+    "{\"subtasks\": [{\"title\": \"...\", \"message\": \"...\", \"actor\": \"...\"}]}",
+    "```",
+    "",
+    "Task:",
+    message,
+  ].join("\n")
+}
+
+export function parseFanoutProposal(text: string): FanoutSubtaskInput[] | undefined {
+  const fenced = /```(?:json)?\s*([\s\S]*?)```/.exec(text)
+  const raw = fenced ? fenced[1]! : text
+  let parsed: unknown
+  try {
+    parsed = JSON.parse(raw.trim())
+  } catch {
+    return undefined
+  }
+  if (typeof parsed !== "object" || parsed === null) return undefined
+  const list = (parsed as { subtasks?: unknown }).subtasks
+  if (!Array.isArray(list)) return undefined
+  const subtasks: FanoutSubtaskInput[] = []
+  for (const entry of list) {
+    if (typeof entry !== "object" || entry === null) return undefined
+    const { title, message, actor } = entry as { title?: unknown; message?: unknown; actor?: unknown }
+    if (typeof title !== "string" || typeof message !== "string" || typeof actor !== "string") return undefined
+    if (!title.trim() || !message.trim() || !actor.trim()) return undefined
+    subtasks.push({ title: title.trim(), message: message.trim(), actor: actor.trim() })
+  }
+  return subtasks.length >= 2 && subtasks.length <= MAX_FANOUT_SUBTASKS ? subtasks : undefined
+}

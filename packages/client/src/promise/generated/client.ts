@@ -283,6 +283,10 @@ import type {
   GristActorRunOutput,
   GristActorListInput,
   GristActorListOutput,
+  GristFanoutRunInput,
+  GristFanoutRunOutput,
+  GristFanoutProposeInput,
+  GristFanoutProposeOutput,
   GristConversationListInput,
   GristConversationListOutput,
   GristConversationCreateInput,
@@ -2364,6 +2368,39 @@ export function make(options: ClientOptions) {
               method: "GET",
               path: `/api/grist/actors`,
               query: { location: input?.["location"] },
+              successStatus: 200,
+              declaredStatuses: [400, 401, 404],
+              empty: false,
+            },
+            requestOptions,
+          ),
+      },
+      fanout: {
+        run: (input: GristFanoutRunInput, requestOptions?: RequestOptions) =>
+          request<GristFanoutRunOutput>(
+            {
+              method: "POST",
+              path: `/api/grist/fanout-run`,
+              query: { location: input["location"] },
+              body: {
+                message: input["message"],
+                conversationID: input["conversationID"],
+                title: input["title"],
+                subtasks: input["subtasks"],
+              },
+              successStatus: 200,
+              declaredStatuses: [400, 401, 404],
+              empty: false,
+            },
+            requestOptions,
+          ),
+        propose: (input: GristFanoutProposeInput, requestOptions?: RequestOptions) =>
+          request<GristFanoutProposeOutput>(
+            {
+              method: "POST",
+              path: `/api/grist/fanout-propose`,
+              query: { location: input["location"] },
+              body: { message: input["message"], conversationID: input["conversationID"], title: input["title"] },
               successStatus: 200,
               declaredStatuses: [400, 401, 404],
               empty: false,
