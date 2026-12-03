@@ -607,6 +607,25 @@ describe("runOpencodeActor", () => {
     expect(config.agent["grist-handoff"]?.prompt).toContain("HANDOFF MARKER: do not retry the guess")
   })
 
+  test("the run is standalone: it never elects the background managed service", async () => {
+    const dir = stubDir({
+      "opencode-args": [
+        "#!/bin/sh",
+        'printf "%s\\n" "$@" > args.txt',
+        `cat <<'EOF'\n${OPENCODE_SUCCESS_STREAM}\nEOF`,
+      ].join("\n"),
+    })
+    const run = await runOpencodeActor({
+      adapter: adapterFor(path.join(dir, "opencode-args")),
+      prompt: "the ask",
+      directory: dir,
+    })
+    expect(run.status).toBe("succeeded")
+    const args = fs.readFileSync(path.join(dir, "args.txt"), "utf8")
+    expect(args).toContain("--standalone")
+    expect(args).toContain("the ask")
+  })
+
   test("a user's own inline config content is merged, not replaced", async () => {
     const dir = stubDir({
       "opencode-args": [

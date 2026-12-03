@@ -724,6 +724,17 @@ function opencodeHandoffConfigContent(instructions: string): string {
  * the run keeps the CLI's own permission posture (asks auto-reject
  * in non-interactive mode), never an emulated one (§14). Process
  * discipline is the shared one.
+ *
+ * `--standalone` is load-bearing: without it the v2 `run` elects the
+ * user's background managed service, whose channel-default port is
+ * shared with every other build of the same lineage on the machine.
+ * When anything else holds that port without a healthy registration
+ * (a stale service, a sibling product's daemon), the election can
+ * never complete and the run dies minutes later with "Timed out
+ * waiting for the background service to start" before doing any
+ * work — the failure that made this actor look broken. A standalone
+ * run gets a private server on an ephemeral port instead; sessions
+ * still land in the same data directory, so nothing is lost.
  */
 export async function runOpencodeActor(input: {
   adapter: AgentAdapter
@@ -741,6 +752,7 @@ export async function runOpencodeActor(input: {
     command,
     args: [
       "run",
+      "--standalone",
       "--format",
       "json",
       ...(input.instructions ? ["--agent", OPENCODE_HANDOFF_AGENT] : []),
