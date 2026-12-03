@@ -210,7 +210,11 @@ describe("executeFanoutRun", () => {
       // Both subtask sessions were handed to the host for recording,
       // and the summary transfer carries the fan-out's verdict.
       expect(recorded).toHaveLength(2)
-      expect(result.summaryTransfer.info.metadata).toMatchObject({ fanout_status: "succeeded", fanout_landed: "2/2" })
+      expect(result.summaryTransfer.info.metadata).toMatchObject({
+        fanout_status: "succeeded",
+        fanout_landed: "2/2",
+        outcome_grade: "verified",
+      })
       expect(result.summaryTransfer.info.outcome).toBe("succeeded")
       // Only landed work distills: both records are in the project store.
       const memory = JSON.parse(fs.readFileSync(path.join(dir, ".grist", "memory.json"), "utf8")) as {
@@ -256,6 +260,9 @@ describe("executeFanoutRun", () => {
       expect(fs.existsSync(path.join(dir, "part-bad.txt"))).toBe(false)
       expect(branches(dir)).toEqual([bad?.branch])
       expect(result.summaryTransfer.info.outcome).toBe("failed")
+      // The summary's grade is the landed work's grade, not the held
+      // subtask's: the verified landing is the fan-out's outcome.
+      expect(result.summaryTransfer.info.metadata).toMatchObject({ fanout_status: "partial", outcome_grade: "verified" })
     },
     60000,
   )
@@ -396,6 +403,7 @@ describe("executeFanoutRun", () => {
       expect(fs.existsSync(path.join(dir, "part-b.txt"))).toBe(false)
       expect(branches(dir)).toEqual(result.subtasks.map((subtask) => subtask.branch))
       expect(result.summaryTransfer.info.outcome).toBe("failed")
+      expect(result.summaryTransfer.info.metadata).toMatchObject({ fanout_status: "failed", outcome_grade: "failed" })
     },
     60000,
   )
@@ -429,6 +437,7 @@ describe("executeFanoutRun", () => {
       expect(fs.existsSync(path.join(dir, "part-a.txt"))).toBe(true)
       expect(fs.existsSync(path.join(dir, "part-b.txt"))).toBe(true)
       expect(branches(dir)).toEqual([])
+      expect(result.summaryTransfer.info.metadata).toMatchObject({ fanout_status: "succeeded", outcome_grade: "attested" })
     },
     60000,
   )

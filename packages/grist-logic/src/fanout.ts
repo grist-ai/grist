@@ -426,6 +426,13 @@ function buildSummaryTransfer(
   const started = Math.min(...settled.outcomes.map((outcome) => outcome.startedAt))
   const ended = Math.max(...settled.outcomes.map((outcome) => outcome.endedAt))
   const outcome = settled.status === "succeeded" ? "succeeded" : "failed"
+  // The summary session carries the fan-out's own grade: the grade of
+  // what landed, on the combined evidence that landed it. Without it
+  // the conversation's headline grade falls back to whichever subtask
+  // session happens to sit last in the stream — a held subtask's
+  // "failed" could headline a fan-out that landed verified work.
+  const landedGrades = settled.outcomes.filter((entry) => entry.landed).map((entry) => entry.grade)
+  const grade = landedGrades.includes("verified") ? "verified" : landedGrades.includes("attested") ? "attested" : "failed"
   return {
     info: {
       id: input.newSessionID(),
@@ -436,6 +443,7 @@ function buildSummaryTransfer(
         fanout_id: settled.fanoutID,
         fanout_status: settled.status,
         fanout_landed: `${settled.outcomes.filter((entry) => entry.landed).length}/${settled.outcomes.length}`,
+        outcome_grade: grade,
       },
       cost: 0,
       tokens: { input: 0, output: 0, reasoning: 0, cache: { read: 0, write: 0 } },
