@@ -132,6 +132,7 @@ export async function runExternalActor(input: ActorRunInput): Promise<void> {
         handoff: result.handoff,
         mcp_token_id: result.mcpTokenID,
         ...(result.text !== undefined ? { text: result.text } : {}),
+        ...(result.error !== undefined ? { error: result.error } : {}),
         ...(result.externalSessionID ? { externalSessionID: result.externalSessionID } : {}),
         ...(result.costUSD !== undefined ? { costUSD: result.costUSD } : {}),
       }) + "\n",
@@ -141,6 +142,11 @@ export async function runExternalActor(input: ActorRunInput): Promise<void> {
     UI.println(
       UI.Style.TEXT_DIM + `actor ${result.actor} (${result.driver}) · session ${result.sessionID} · grade ${result.grade}`,
     )
+    // A failed or interrupted run owes the user its reason in the
+    // terminal, not just a grade: the spine carries it, and until
+    // now this host dropped it, so a broken actor looked identical
+    // to a run whose work was merely rejected by the check.
+    if (result.status !== "succeeded" && result.error) UI.error(result.error)
   }
   if (result.status === "failed") process.exitCode = 1
   if (result.status === "interrupted") process.exitCode = 130
