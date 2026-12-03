@@ -289,6 +289,10 @@ import type {
   GristActorRunOutput,
   GristActorListInput,
   GristActorListOutput,
+  GristActorPolicyGetInput,
+  GristActorPolicyGetOutput,
+  GristActorPolicySetInput,
+  GristActorPolicySetOutput,
   GristRunsStopInput,
   GristRunsStopOutput,
   GristFanoutRunInput,
@@ -1722,6 +1726,26 @@ const EndpointGristActorList = (raw: RawClient["server.grist"]) => (input?: Gris
     raw["grist.actor.list"]({ query: { location: input?.["location"] } }).pipe(Effect.mapError(mapClientError)),
   )
 
+const EndpointGristActorPolicyGet = (raw: RawClient["server.grist"]) => (input?: GristActorPolicyGetInput) =>
+  preserveEffect<GristActorPolicyGetOutput>()(
+    raw["grist.actorPolicy.get"]({ query: { location: input?.["location"] } }).pipe(Effect.mapError(mapClientError)),
+  )
+
+const EndpointGristActorPolicySet = (raw: RawClient["server.grist"]) => (input: GristActorPolicySetInput) =>
+  preserveEffect<GristActorPolicySetOutput>()(
+    raw["grist.actorPolicy.set"]({
+      query: { location: input["location"] },
+      payload: {
+        deny: input["deny"],
+        allow: input["allow"],
+        meteredCapUsd: input["meteredCapUsd"],
+        denyMcpServers: input["denyMcpServers"],
+        denyMcpTools: input["denyMcpTools"],
+        denyMcpEffects: input["denyMcpEffects"],
+      },
+    }).pipe(Effect.mapError(mapClientError)),
+  )
+
 const EndpointGristRunsStop = (raw: RawClient["server.grist"]) => (input: GristRunsStopInput) =>
   preserveEffect<GristRunsStopOutput>()(
     raw["grist.runs.stop"]({
@@ -1789,6 +1813,7 @@ const adaptGroupGrist = (raw: RawClient["server.grist"]) => ({
     },
   },
   actor: { run: EndpointGristActorRun(raw), list: EndpointGristActorList(raw) },
+  actorPolicy: { get: EndpointGristActorPolicyGet(raw), set: EndpointGristActorPolicySet(raw) },
   runs: { stop: EndpointGristRunsStop(raw) },
   fanout: { run: EndpointGristFanoutRun(raw), propose: EndpointGristFanoutPropose(raw) },
   conversation: {

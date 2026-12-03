@@ -366,6 +366,23 @@ export type GristActor = {
   available: boolean
 }
 
+export type GristActorPolicy = {
+  present: boolean
+  container: string
+  own: boolean
+  deny: Array<string>
+  allow: Array<string>
+  meteredCapUsd?: number | undefined
+  denyMcpServers: Array<string>
+  denyMcpTools: Array<string>
+  denyMcpEffects: Array<string>
+  meteredSpendUsd: number
+  meteredRuns: number
+  unpricedRuns: number
+}
+
+export type GristActorPolicySaveResult = { stored: boolean; container: string }
+
 export type GristRunStopResult = { stopped: number }
 
 export type GristFanoutSubtaskResult = {
@@ -7227,6 +7244,66 @@ export type GristActorListInput = {
 }
 
 export type GristActorListOutput = GristActorList
+
+export type GristActorPolicyGetInput = {
+  readonly location?: { readonly location?: { readonly directory?: string | undefined } | undefined }["location"]
+}
+
+export type GristActorPolicyGetOutput = GristActorPolicy
+
+export type GristActorPolicySetInput = {
+  readonly location?: { readonly location?: { readonly directory?: string | undefined } | undefined }["location"]
+  readonly deny: {
+    readonly deny: ReadonlyArray<string>
+    readonly allow: ReadonlyArray<string>
+    readonly meteredCapUsd?: number | undefined
+    readonly denyMcpServers: ReadonlyArray<string>
+    readonly denyMcpTools: ReadonlyArray<string>
+    readonly denyMcpEffects: ReadonlyArray<string>
+  }["deny"]
+  readonly allow: {
+    readonly deny: ReadonlyArray<string>
+    readonly allow: ReadonlyArray<string>
+    readonly meteredCapUsd?: number | undefined
+    readonly denyMcpServers: ReadonlyArray<string>
+    readonly denyMcpTools: ReadonlyArray<string>
+    readonly denyMcpEffects: ReadonlyArray<string>
+  }["allow"]
+  readonly meteredCapUsd?: {
+    readonly deny: ReadonlyArray<string>
+    readonly allow: ReadonlyArray<string>
+    readonly meteredCapUsd?: number | undefined
+    readonly denyMcpServers: ReadonlyArray<string>
+    readonly denyMcpTools: ReadonlyArray<string>
+    readonly denyMcpEffects: ReadonlyArray<string>
+  }["meteredCapUsd"]
+  readonly denyMcpServers: {
+    readonly deny: ReadonlyArray<string>
+    readonly allow: ReadonlyArray<string>
+    readonly meteredCapUsd?: number | undefined
+    readonly denyMcpServers: ReadonlyArray<string>
+    readonly denyMcpTools: ReadonlyArray<string>
+    readonly denyMcpEffects: ReadonlyArray<string>
+  }["denyMcpServers"]
+  readonly denyMcpTools: {
+    readonly deny: ReadonlyArray<string>
+    readonly allow: ReadonlyArray<string>
+    readonly meteredCapUsd?: number | undefined
+    readonly denyMcpServers: ReadonlyArray<string>
+    readonly denyMcpTools: ReadonlyArray<string>
+    readonly denyMcpEffects: ReadonlyArray<string>
+  }["denyMcpTools"]
+  readonly denyMcpEffects: {
+    readonly deny: ReadonlyArray<string>
+    readonly allow: ReadonlyArray<string>
+    readonly meteredCapUsd?: number | undefined
+    readonly denyMcpServers: ReadonlyArray<string>
+    readonly denyMcpTools: ReadonlyArray<string>
+    readonly denyMcpEffects: ReadonlyArray<string>
+  }["denyMcpEffects"]
+}
+
+export type GristActorPolicySetOutput = GristActorPolicySaveResult
 
 export type GristRunsStopInput = {
   readonly location?: { readonly location?: { readonly directory?: string | undefined } | undefined }["location"]

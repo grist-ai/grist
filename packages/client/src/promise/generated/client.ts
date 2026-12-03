@@ -287,6 +287,10 @@ import type {
   GristActorRunOutput,
   GristActorListInput,
   GristActorListOutput,
+  GristActorPolicyGetInput,
+  GristActorPolicyGetOutput,
+  GristActorPolicySetInput,
+  GristActorPolicySetOutput,
   GristRunsStopInput,
   GristRunsStopOutput,
   GristFanoutRunInput,
@@ -2398,6 +2402,40 @@ export function make(options: ClientOptions) {
               method: "GET",
               path: `/api/grist/actors`,
               query: { location: input?.["location"] },
+              successStatus: 200,
+              declaredStatuses: [400, 401, 404],
+              empty: false,
+            },
+            requestOptions,
+          ),
+      },
+      actorPolicy: {
+        get: (input?: GristActorPolicyGetInput, requestOptions?: RequestOptions) =>
+          request<GristActorPolicyGetOutput>(
+            {
+              method: "GET",
+              path: `/api/grist/actor-policy`,
+              query: { location: input?.["location"] },
+              successStatus: 200,
+              declaredStatuses: [400, 401, 404],
+              empty: false,
+            },
+            requestOptions,
+          ),
+        set: (input: GristActorPolicySetInput, requestOptions?: RequestOptions) =>
+          request<GristActorPolicySetOutput>(
+            {
+              method: "POST",
+              path: `/api/grist/actor-policy/set`,
+              query: { location: input["location"] },
+              body: {
+                deny: input["deny"],
+                allow: input["allow"],
+                meteredCapUsd: input["meteredCapUsd"],
+                denyMcpServers: input["denyMcpServers"],
+                denyMcpTools: input["denyMcpTools"],
+                denyMcpEffects: input["denyMcpEffects"],
+              },
               successStatus: 200,
               declaredStatuses: [400, 401, 404],
               empty: false,

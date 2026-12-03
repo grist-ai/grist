@@ -2389,6 +2389,39 @@ export type GristActorListOutput = {
 }
 export type GristActorListOperation<E = never> = (input?: GristActorListInput) => Effect.Effect<GristActorListOutput, E>
 
+export type GristActorPolicyGetInput = { readonly location?: { readonly directory?: string | undefined } | undefined }
+export type GristActorPolicyGetOutput = {
+  readonly present: boolean
+  readonly container: string
+  readonly own: boolean
+  readonly deny: ReadonlyArray<string>
+  readonly allow: ReadonlyArray<string>
+  readonly meteredCapUsd?: number | undefined
+  readonly denyMcpServers: ReadonlyArray<string>
+  readonly denyMcpTools: ReadonlyArray<string>
+  readonly denyMcpEffects: ReadonlyArray<string>
+  readonly meteredSpendUsd: number
+  readonly meteredRuns: number
+  readonly unpricedRuns: number
+}
+export type GristActorPolicyGetOperation<E = never> = (
+  input?: GristActorPolicyGetInput,
+) => Effect.Effect<GristActorPolicyGetOutput, E>
+
+export type GristActorPolicySetInput = {
+  readonly location?: { readonly directory?: string | undefined } | undefined
+  readonly deny: ReadonlyArray<string>
+  readonly allow: ReadonlyArray<string>
+  readonly meteredCapUsd?: number | undefined
+  readonly denyMcpServers: ReadonlyArray<string>
+  readonly denyMcpTools: ReadonlyArray<string>
+  readonly denyMcpEffects: ReadonlyArray<string>
+}
+export type GristActorPolicySetOutput = { readonly stored: boolean; readonly container: string }
+export type GristActorPolicySetOperation<E = never> = (
+  input: GristActorPolicySetInput,
+) => Effect.Effect<GristActorPolicySetOutput, E>
+
 export type GristRunsStopInput = {
   readonly location?: { readonly directory?: string | undefined } | undefined
   readonly conversationID: string
@@ -2508,6 +2541,7 @@ export interface GristApi<E = never> {
     }
   }
   readonly actor: { readonly run: GristActorRunOperation<E>; readonly list: GristActorListOperation<E> }
+  readonly actorPolicy: { readonly get: GristActorPolicyGetOperation<E>; readonly set: GristActorPolicySetOperation<E> }
   readonly runs: { readonly stop: GristRunsStopOperation<E> }
   readonly fanout: { readonly run: GristFanoutRunOperation<E>; readonly propose: GristFanoutProposeOperation<E> }
   readonly conversation: {

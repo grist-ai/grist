@@ -7,8 +7,10 @@ import {
   loadActorPolicy,
   meteredSpendFromOutcomes,
   parseActorPolicy,
+  saveActorPolicy,
 } from "./actor-policy.js"
 import type { AttestedRecord } from "./memory/attested.js"
+import { setTeamMemoryEnabled } from "./memory/team-sync.js"
 import type { MemoryRecord } from "./memory/types.js"
 
 /**
@@ -150,5 +152,39 @@ describe("meteredSpendFromOutcomes", () => {
     expect(spend.meteredRuns).toBe(1)
     expect(spend.unpricedRuns).toBe(1)
     expect(spend.inputTokens).toBe(500)
+  })
+})
+
+describe("saveActorPolicy (the settings write path)", () => {
+  // No invite config: the gateway is unreachable, so a save queues
+  // locally — the designed offline behavior, and the journal is
+  // what loadActorPolicy reads first.
+  const noGateway = { loadConfig: () => undefined }
+
+  test("sync off refuses with the opt-in reason, nothing written", async () => {
+    const dir = tempDir()
+    const result = await saveActorPolicy(dir, { version: 1, deny: ["opencode"] }, noGateway)
+    expect(result.ok).toBe(false)
+    if (!result.ok) expect(result.error).toContain("team-memory enable")
+    expect(await loadActorPolicy(dir)).toBeUndefined()
+  })
+
+  test("a saved policy governs at once from the journal; a second save supersedes it", async () => {
+    const dir = tempDir()
+    await setTeamMemoryEnabled(dir, true)
+    const result = await saveActorPolicy(dir, { version: 1, deny: ["opencode"], metered_cap_usd: 10 }, noGateway)
+    expect(result).toEqual({ ok: true, stored: false, container: path.basename(dir) })
+    expect((await loadActorPolicy(dir))?.policy).toEqual({ version: 1, deny: ["opencode"], metered_cap_usd: 10 })
+    const again = await saveActorPolicy(dir, { version: 1, deny: [] }, noGateway)
+    expect(again.ok).toBe(true)
+    expect((await loadActorPolicy(dir))?.policy).toEqual({ version: 1, deny: [] })
+  })
+
+  test("an invalid policy is refused before anything is written", async () => {
+    const dir = tempDir()
+    await setTeamMemoryEnabled(dir, true)
+    const result = await saveActorPolicy(dir, { version: 1, deny: ["Bad Name"] }, noGateway)
+    expect(result.ok).toBe(false)
+    expect(await loadActorPolicy(dir)).toBeUndefined()
   })
 })

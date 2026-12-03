@@ -14,19 +14,27 @@ import { InvalidRequestError } from "@opencode/protocol/errors"
 import {
   buildCodeMap,
   buildDisplayGraph,
+  containerForDirectory,
   createFileStore,
   createGraphifyProvider,
+  createMemoryStore,
   executeActorRun,
   executeFanoutRun,
   fanoutProposalPrompt,
   fanoutProposalRepairPrompt,
+  listAttested,
   listAvailableActors,
+  loadActorPolicy,
   loadGraphifyDocument,
   memoryForConversation,
+  meteredSpendFromOutcomes,
   parseFanoutProposal,
   postedStream,
+  saveActorPolicy,
   summarizeGraph,
+  type ActorPolicy,
   type ActorSessionTransfer,
+  type MemoryRecord,
 } from "@grist-ai/logic"
 import { Effect, Schema } from "effect"
 import { HttpApiBuilder, HttpApiSchema } from "effect/http-api"
@@ -187,6 +195,56 @@ export const GristHandler = HttpApiBuilder.group(Api, "server.grist", (handlers)
         }),
       )
       .handle("grist.runs.stop", (ctx) => Effect.sync(() => ({ stopped: stopRuns(ctx.payload.conversationID) })))
+      .handle("grist.actorPolicy.get", () =>
+        Effect.gen(function* () {
+          const location = yield* Location.Service
+          const directory = location.project.directory
+          const own = containerForDirectory(directory)
+          const loaded = yield* Effect.promise(() => loadActorPolicy(directory).catch(() => undefined))
+          const store = createMemoryStore({ cwd: directory })
+          const records = store?.list
+            ? yield* Effect.promise(() => store.list!().catch(() => [] as MemoryRecord[]))
+            : ([] as MemoryRecord[])
+          const spend = meteredSpendFromOutcomes({
+            records,
+            attested: listAttested({ cwd: directory, container: own }),
+            container: own,
+          })
+          const policy = loaded?.policy
+          return {
+            present: policy !== undefined,
+            container: loaded?.container ?? own,
+            own: loaded ? loaded.container === own : true,
+            deny: policy?.deny ?? [],
+            allow: policy?.allow ?? [],
+            ...(policy?.metered_cap_usd !== undefined ? { meteredCapUsd: policy.metered_cap_usd } : {}),
+            denyMcpServers: policy?.deny_mcp_servers ?? [],
+            denyMcpTools: policy?.deny_mcp_tools ?? [],
+            denyMcpEffects: policy?.deny_mcp_effects ?? [],
+            meteredSpendUsd: spend.spendUsd,
+            meteredRuns: spend.meteredRuns,
+            unpricedRuns: spend.unpricedRuns,
+          }
+        }),
+      )
+      .handle("grist.actorPolicy.set", (ctx) =>
+        Effect.gen(function* () {
+          const location = yield* Location.Service
+          const p = ctx.payload
+          const policy: ActorPolicy = {
+            version: 1,
+            deny: [...p.deny],
+            ...(p.allow.length > 0 ? { allow: [...p.allow] } : {}),
+            ...(p.meteredCapUsd !== undefined ? { metered_cap_usd: p.meteredCapUsd } : {}),
+            ...(p.denyMcpServers.length > 0 ? { deny_mcp_servers: [...p.denyMcpServers] } : {}),
+            ...(p.denyMcpTools.length > 0 ? { deny_mcp_tools: [...p.denyMcpTools] } : {}),
+            ...(p.denyMcpEffects.length > 0 ? { deny_mcp_effects: [...p.denyMcpEffects] } : {}),
+          }
+          const result = yield* Effect.promise(() => saveActorPolicy(location.project.directory, policy))
+          if (!result.ok) return yield* new InvalidRequestError({ message: result.error })
+          return { stored: result.stored, container: result.container }
+        }),
+      )
       .handle("grist.fanout.propose", (ctx) =>
         Effect.gen(function* () {
           const location = yield* Location.Service

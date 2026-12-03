@@ -169,6 +169,50 @@ export const GristRunStopResult = Schema.Struct({
   stopped: Schema.Number,
 }).annotate({ identifier: "Grist.RunStopResult" })
 
+/**
+ * The effective team actor policy for a location (S-UNI5), resolved
+ * the way the run spine resolves it — the project's own container
+ * first, the team-global policy as fallback — plus the metered
+ * spend recorded against the project's container, so a cap can be
+ * read next to what it has already consumed. `own` is false when
+ * the effective policy is the team-global one; saving always writes
+ * the project's own container.
+ */
+export const GristActorPolicy = Schema.Struct({
+  present: Schema.Boolean,
+  container: Schema.String,
+  own: Schema.Boolean,
+  deny: Schema.Array(Schema.String),
+  allow: Schema.Array(Schema.String),
+  meteredCapUsd: Schema.optional(Schema.Number),
+  denyMcpServers: Schema.Array(Schema.String),
+  denyMcpTools: Schema.Array(Schema.String),
+  denyMcpEffects: Schema.Array(Schema.String),
+  meteredSpendUsd: Schema.Number,
+  meteredRuns: Schema.Number,
+  unpricedRuns: Schema.Number,
+}).annotate({ identifier: "Grist.ActorPolicy" })
+
+/** The full policy document, as saved. Fields the caller does not
+ * govern (the brokered-MCP denies) ride along so a save never
+ * silently drops them. */
+const ActorPolicySetPayload = Schema.Struct({
+  deny: Schema.Array(Schema.String),
+  allow: Schema.Array(Schema.String),
+  meteredCapUsd: Schema.optional(Schema.Number),
+  denyMcpServers: Schema.Array(Schema.String),
+  denyMcpTools: Schema.Array(Schema.String),
+  denyMcpEffects: Schema.Array(Schema.String),
+})
+
+/** `stored` is true when the gateway accepted the save at once;
+ * false means it is queued locally (it governs locally immediately
+ * and pushes on the next sync). */
+export const GristActorPolicySaveResult = Schema.Struct({
+  stored: Schema.Boolean,
+  container: Schema.String,
+}).annotate({ identifier: "Grist.ActorPolicySaveResult" })
+
 export const GristFanoutSubtask = Schema.Struct({
   title: Schema.String,
   message: Schema.String,
@@ -471,6 +515,38 @@ export const GristGroup = HttpApiGroup.make("server.grist")
           summary: "List available actors",
           description:
             "Every actor a run could name in the requested location (S-FAN1): the registrations (team sync journal first, then the materialized definition files — the CLI actors list composition) followed by the built-in Tier 1 actors they do not shadow, each with its availability on this machine. Uninstalled built-ins are included with available: false and the missing command named, so the app can show them greyed instead of failing a run to discover it.",
+        }),
+      ),
+  )
+  .add(
+    HttpApiEndpoint.get("grist.actorPolicy.get", "/api/grist/actor-policy", {
+      query: LocationQuery,
+      success: GristActorPolicy,
+    })
+      .annotateMerge(locationQueryOpenApi)
+      .annotateMerge(
+        OpenApi.annotations({
+          identifier: "grist.actorPolicy.get",
+          summary: "Read the actor policy",
+          description:
+            "The effective team actor policy for the requested location (S-UNI5): deny list, allowlist, the metered spend cap, and the brokered-MCP denies, resolved from the local team mirror the way the run spine resolves them, with the metered spend recorded against the project's container alongside.",
+        }),
+      ),
+  )
+  .add(
+    HttpApiEndpoint.post("grist.actorPolicy.set", "/api/grist/actor-policy/set", {
+      query: LocationQuery,
+      payload: ActorPolicySetPayload,
+      success: GristActorPolicySaveResult,
+      error: InvalidRequestError,
+    })
+      .annotateMerge(locationQueryOpenApi)
+      .annotateMerge(
+        OpenApi.annotations({
+          identifier: "grist.actorPolicy.set",
+          summary: "Save the actor policy",
+          description:
+            "Replace the requested location's own-container actor policy, through the same publish path the CLI uses: the document is validated the way the gateway will validate it, queued as a team object, and flushed — stored at once when the gateway accepts it, queued (and governing locally) when it cannot be reached. The gateway remains the authority and applies the account-holder check at push time. Team sync must be on for the project; with it off, the save is refused with that reason.",
         }),
       ),
   )

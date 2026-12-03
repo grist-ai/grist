@@ -2,10 +2,16 @@ import fs from "node:fs"
 import path from "node:path"
 import type { AttestedRecord } from "./memory/attested.js"
 import {
+  buildActorPolicyObject,
   containerForDirectory,
+  newTeamObjectId,
+  publishTeamObject,
   TEAM_GLOBAL_CONTAINER,
   teamGlobalObjectsRoot,
   teamObjectsRoot,
+  validateTeamObject,
+  wireTeamObjectSupersedes,
+  type TeamObjectDeps,
 } from "./memory/team-objects.js"
 import { loadTeamSyncState, type TeamSyncState } from "./memory/team-sync.js"
 import type { MemoryRecord } from "./memory/types.js"
@@ -252,6 +258,73 @@ export async function loadActorPolicy(directory: string): Promise<LoadedActorPol
     if (policy) return { policy, container }
   }
   return undefined
+}
+
+/** The canonical JSON body for a policy: the parser's own field
+ * order and omission rules, so a saved policy reads back identical. */
+export function serializeActorPolicy(policy: ActorPolicy): string {
+  return JSON.stringify({
+    version: 1,
+    ...(policy.allow && policy.allow.length > 0 ? { allow: policy.allow } : {}),
+    deny: policy.deny,
+    ...(policy.metered_cap_usd !== undefined ? { metered_cap_usd: policy.metered_cap_usd } : {}),
+    ...(policy.deny_mcp_servers && policy.deny_mcp_servers.length > 0
+      ? { deny_mcp_servers: policy.deny_mcp_servers }
+      : {}),
+    ...(policy.deny_mcp_tools && policy.deny_mcp_tools.length > 0 ? { deny_mcp_tools: policy.deny_mcp_tools } : {}),
+    ...(policy.deny_mcp_effects && policy.deny_mcp_effects.length > 0
+      ? { deny_mcp_effects: policy.deny_mcp_effects }
+      : {}),
+  })
+}
+
+export type ActorPolicySaveResult =
+  | { ok: true; stored: boolean; container: string }
+  | { ok: false; error: string }
+
+/**
+ * Save this directory's own-container actor policy through the same
+ * publish path the CLI uses (S-UNI5): build the canonical team
+ * object, wire its supersedes, validate it the way the gateway
+ * will, then queue it and flush. The gateway remains the authority
+ * (the account-holder check happens there at push time); a save
+ * that cannot reach the gateway stays queued and governs locally
+ * at once, because loadActorPolicy reads the journal first. Team
+ * sync must be on for the project: the policy is a team object,
+ * and with sync off there is no governed store to write to.
+ */
+export async function saveActorPolicy(
+  directory: string,
+  policy: ActorPolicy,
+  deps?: TeamObjectDeps,
+): Promise<ActorPolicySaveResult> {
+  const body = serializeActorPolicy(policy)
+  if (!parseActorPolicy(body))
+    return { ok: false, error: "The policy document is not valid — check the actor names and the cap" }
+  const state = await loadTeamSyncState(directory, deps).catch(() => undefined)
+  if (!state) return { ok: false, error: "The team store could not be read for this project" }
+  if (!state.enabled)
+    return {
+      ok: false,
+      error: "Team sync is off for this project — the actor policy is a team object. Turn it on with: grist team-memory enable",
+    }
+  const container = containerForDirectory(directory)
+  const built = buildActorPolicyObject({ content: body, container, id: newTeamObjectId() })
+  const object = wireTeamObjectSupersedes(state.objects, built)
+  const invalid = validateTeamObject(object)
+  if (invalid) return { ok: false, error: `The gateway would reject this policy (${invalid})` }
+  const { queue, push } = await publishTeamObject(directory, object, deps)
+  if (queue === "rejected") {
+    const reason =
+      (await loadTeamSyncState(directory, deps).catch(() => undefined))?.objects.rejected[object.id]?.reason ??
+      "rejected"
+    return { ok: false, error: `The policy was held locally (${reason})` }
+  }
+  const gatewayRejection = (await loadTeamSyncState(directory, deps).catch(() => undefined))?.objects.rejected[
+    object.id
+  ]?.reason
+  if (gatewayRejection) return { ok: false, error: `The gateway rejected this policy (${gatewayRejection})` }
+  return { ok: true, stored: push.stored > 0, container }
 }
 
 export type MeteredSpend = {
