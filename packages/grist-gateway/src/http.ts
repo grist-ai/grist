@@ -175,6 +175,7 @@ const SITE_FILES: Record<string, string> = {
   "assets/app-session.png": "image/png",
   "assets/app-codemap.png": "image/png",
   "assets/hero-temple.png": "image/png",
+  "assets/hermes.png": "image/png",
   "robots.txt": "text/plain; charset=utf-8",
   "sitemap.xml": "application/xml; charset=utf-8",
 }
