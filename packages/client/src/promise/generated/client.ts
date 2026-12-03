@@ -291,6 +291,9 @@ import type {
   GristActorPolicyGetOutput,
   GristActorPolicySetInput,
   GristActorPolicySetOutput,
+  GristAccountGetOutput,
+  GristAccountLoginStartOutput,
+  GristAccountLoginPollOutput,
   GristRunsStopInput,
   GristRunsStopOutput,
   GristFanoutRunInput,
@@ -2436,6 +2439,41 @@ export function make(options: ClientOptions) {
                 denyMcpTools: input["denyMcpTools"],
                 denyMcpEffects: input["denyMcpEffects"],
               },
+              successStatus: 200,
+              declaredStatuses: [400, 401, 404],
+              empty: false,
+            },
+            requestOptions,
+          ),
+      },
+      account: {
+        get: (requestOptions?: RequestOptions) =>
+          request<GristAccountGetOutput>(
+            {
+              method: "GET",
+              path: `/api/grist/account`,
+              successStatus: 200,
+              declaredStatuses: [400, 401, 404],
+              empty: false,
+            },
+            requestOptions,
+          ),
+        loginStart: (requestOptions?: RequestOptions) =>
+          request<GristAccountLoginStartOutput>(
+            {
+              method: "POST",
+              path: `/api/grist/account/login/start`,
+              successStatus: 200,
+              declaredStatuses: [400, 401, 404],
+              empty: false,
+            },
+            requestOptions,
+          ),
+        loginPoll: (requestOptions?: RequestOptions) =>
+          request<GristAccountLoginPollOutput>(
+            {
+              method: "POST",
+              path: `/api/grist/account/login/poll`,
               successStatus: 200,
               declaredStatuses: [400, 401, 404],
               empty: false,

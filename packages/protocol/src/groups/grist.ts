@@ -213,6 +213,38 @@ export const GristActorPolicySaveResult = Schema.Struct({
   container: Schema.String,
 }).annotate({ identifier: "Grist.ActorPolicySaveResult" })
 
+/**
+ * The machine's Grist account state (D-ONB2): whether a credential
+ * is stored, which kind, and which gateway it belongs to. The
+ * credential itself never crosses this API. Account state is
+ * machine-global, so these endpoints take no location.
+ */
+export const GristAccount = Schema.Struct({
+  signedIn: Schema.Boolean,
+  kind: Schema.optional(Schema.String),
+  gatewayUrl: Schema.String,
+}).annotate({ identifier: "Grist.Account" })
+
+/** A started device-code login: the page to approve on, the code
+ * to confirm there, and the seconds before it expires. */
+export const GristLoginStart = Schema.Struct({
+  verificationUri: Schema.String,
+  userCode: Schema.String,
+  expiresIn: Schema.Number,
+}).annotate({ identifier: "Grist.LoginStart" })
+
+/** One poll of the in-flight device login: `none` when no login is
+ * in flight on this server. On `approved` the credential is already
+ * saved — the poll that reports it performs the save. */
+export const GristLoginPoll = Schema.Struct({
+  status: Schema.Union([
+    Schema.Literal("pending"),
+    Schema.Literal("approved"),
+    Schema.Literal("expired"),
+    Schema.Literal("none"),
+  ]),
+}).annotate({ identifier: "Grist.LoginPoll" })
+
 export const GristFanoutSubtask = Schema.Struct({
   title: Schema.String,
   message: Schema.String,
@@ -549,6 +581,43 @@ export const GristGroup = HttpApiGroup.make("server.grist")
             "Replace the requested location's own-container actor policy, through the same publish path the CLI uses: the document is validated the way the gateway will validate it, queued as a team object, and flushed — stored at once when the gateway accepts it, queued (and governing locally) when it cannot be reached. The gateway remains the authority and applies the account-holder check at push time. Team sync must be on for the project; with it off, the save is refused with that reason.",
         }),
       ),
+  )
+  .add(
+    HttpApiEndpoint.get("grist.account.get", "/api/grist/account", {
+      success: GristAccount,
+    }).annotateMerge(
+      OpenApi.annotations({
+        identifier: "grist.account.get",
+        summary: "Read the account state",
+        description:
+          "Whether this machine is signed in to a Grist account (D-ONB2), the credential kind, and the gateway it belongs to. The credential itself is never returned.",
+      }),
+    ),
+  )
+  .add(
+    HttpApiEndpoint.post("grist.account.loginStart", "/api/grist/account/login/start", {
+      success: GristLoginStart,
+      error: InvalidRequestError,
+    }).annotateMerge(
+      OpenApi.annotations({
+        identifier: "grist.account.loginStart",
+        summary: "Start a device-code login",
+        description:
+          "Start the gateway's device-code sign-in (the same flow as `grist auth login --provider grist`): the gateway issues a user code and a verification page; the server holds the device code for the poll endpoint. Starting again replaces any login already in flight.",
+      }),
+    ),
+  )
+  .add(
+    HttpApiEndpoint.post("grist.account.loginPoll", "/api/grist/account/login/poll", {
+      success: GristLoginPoll,
+    }).annotateMerge(
+      OpenApi.annotations({
+        identifier: "grist.account.loginPoll",
+        summary: "Poll the device-code login",
+        description:
+          "One poll of the in-flight device login. On approval the credential is saved to the machine's Grist config before the answer returns, so an `approved` answer means the machine is signed in. A dropped poll is reported as `pending`, never as a denial.",
+      }),
+    ),
   )
   .add(
     HttpApiEndpoint.post("grist.runs.stop", "/api/grist/runs/stop", {

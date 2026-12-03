@@ -2422,6 +2422,23 @@ export type GristActorPolicySetOperation<E = never> = (
   input: GristActorPolicySetInput,
 ) => Effect.Effect<GristActorPolicySetOutput, E>
 
+export type GristAccountGetOutput = {
+  readonly signedIn: boolean
+  readonly kind?: string | undefined
+  readonly gatewayUrl: string
+}
+export type GristAccountGetOperation<E = never> = () => Effect.Effect<GristAccountGetOutput, E>
+
+export type GristAccountLoginStartOutput = {
+  readonly verificationUri: string
+  readonly userCode: string
+  readonly expiresIn: number
+}
+export type GristAccountLoginStartOperation<E = never> = () => Effect.Effect<GristAccountLoginStartOutput, E>
+
+export type GristAccountLoginPollOutput = { readonly status: "pending" | "approved" | "expired" | "none" }
+export type GristAccountLoginPollOperation<E = never> = () => Effect.Effect<GristAccountLoginPollOutput, E>
+
 export type GristRunsStopInput = {
   readonly location?: { readonly directory?: string | undefined } | undefined
   readonly conversationID: string
@@ -2542,6 +2559,11 @@ export interface GristApi<E = never> {
   }
   readonly actor: { readonly run: GristActorRunOperation<E>; readonly list: GristActorListOperation<E> }
   readonly actorPolicy: { readonly get: GristActorPolicyGetOperation<E>; readonly set: GristActorPolicySetOperation<E> }
+  readonly account: {
+    readonly get: GristAccountGetOperation<E>
+    readonly loginStart: GristAccountLoginStartOperation<E>
+    readonly loginPoll: GristAccountLoginPollOperation<E>
+  }
   readonly runs: { readonly stop: GristRunsStopOperation<E> }
   readonly fanout: { readonly run: GristFanoutRunOperation<E>; readonly propose: GristFanoutProposeOperation<E> }
   readonly conversation: {

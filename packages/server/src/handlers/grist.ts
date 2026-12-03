@@ -18,6 +18,7 @@ import {
   createFileStore,
   createGraphifyProvider,
   createMemoryStore,
+  DEFAULT_GATEWAY_URL,
   executeActorRun,
   executeFanoutRun,
   fanoutProposalPrompt,
@@ -26,6 +27,7 @@ import {
   listAvailableActors,
   loadActorPolicy,
   loadGraphifyDocument,
+  loadInviteConfig,
   memoryForConversation,
   meteredSpendFromOutcomes,
   parseFanoutProposal,
@@ -40,6 +42,7 @@ import { Effect, Schema } from "effect"
 import { HttpApiBuilder, HttpApiSchema } from "effect/http-api"
 import { readFile } from "node:fs/promises"
 import { Api } from "../api"
+import { pollLogin, startLogin } from "./login-session"
 import { stopRuns, trackRun } from "./run-registry"
 
 /**
@@ -244,6 +247,31 @@ export const GristHandler = HttpApiBuilder.group(Api, "server.grist", (handlers)
           if (!result.ok) return yield* new InvalidRequestError({ message: result.error })
           return { stored: result.stored, container: result.container }
         }),
+      )
+      .handle("grist.account.get", () =>
+        Effect.sync(() => {
+          const config = loadInviteConfig()
+          return {
+            signedIn: config !== undefined,
+            ...(config ? { kind: config.kind } : {}),
+            gatewayUrl: config?.gatewayUrl ?? (process.env.GRIST_GATEWAY_URL?.trim() || DEFAULT_GATEWAY_URL),
+          }
+        }),
+      )
+      .handle("grist.account.loginStart", () =>
+        Effect.gen(function* () {
+          const gatewayUrl = process.env.GRIST_GATEWAY_URL?.trim() || DEFAULT_GATEWAY_URL
+          return yield* Effect.tryPromise({
+            try: () => startLogin(gatewayUrl),
+            catch: (error) =>
+              new InvalidRequestError({
+                message: `Couldn't reach the gateway at ${gatewayUrl}: ${error instanceof Error ? error.message : "unknown error"}`,
+              }),
+          })
+        }),
+      )
+      .handle("grist.account.loginPoll", () =>
+        Effect.promise(() => pollLogin()).pipe(Effect.map((status) => ({ status }))),
       )
       .handle("grist.fanout.propose", (ctx) =>
         Effect.gen(function* () {

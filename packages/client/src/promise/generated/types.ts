@@ -383,6 +383,12 @@ export type GristActorPolicy = {
 
 export type GristActorPolicySaveResult = { stored: boolean; container: string }
 
+export type GristAccount = { signedIn: boolean; kind?: string | undefined; gatewayUrl: string }
+
+export type GristLoginStart = { verificationUri: string; userCode: string; expiresIn: number }
+
+export type GristLoginPoll = { status: "pending" | "approved" | "expired" | "none" }
+
 export type GristRunStopResult = { stopped: number }
 
 export type GristFanoutSubtaskResult = {
@@ -7304,6 +7310,12 @@ export type GristActorPolicySetInput = {
 }
 
 export type GristActorPolicySetOutput = GristActorPolicySaveResult
+
+export type GristAccountGetOutput = GristAccount
+
+export type GristAccountLoginStartOutput = GristLoginStart
+
+export type GristAccountLoginPollOutput = GristLoginPoll
 
 export type GristRunsStopInput = {
   readonly location?: { readonly location?: { readonly directory?: string | undefined } | undefined }["location"]

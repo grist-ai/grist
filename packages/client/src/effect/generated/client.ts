@@ -293,6 +293,9 @@ import type {
   GristActorPolicyGetOutput,
   GristActorPolicySetInput,
   GristActorPolicySetOutput,
+  GristAccountGetOutput,
+  GristAccountLoginStartOutput,
+  GristAccountLoginPollOutput,
   GristRunsStopInput,
   GristRunsStopOutput,
   GristFanoutRunInput,
@@ -1746,6 +1749,19 @@ const EndpointGristActorPolicySet = (raw: RawClient["server.grist"]) => (input: 
     }).pipe(Effect.mapError(mapClientError)),
   )
 
+const EndpointGristAccountGet = (raw: RawClient["server.grist"]) => () =>
+  preserveEffect<GristAccountGetOutput>()(raw["grist.account.get"]({}).pipe(Effect.mapError(mapClientError)))
+
+const EndpointGristAccountLoginStart = (raw: RawClient["server.grist"]) => () =>
+  preserveEffect<GristAccountLoginStartOutput>()(
+    raw["grist.account.loginStart"]({}).pipe(Effect.mapError(mapClientError)),
+  )
+
+const EndpointGristAccountLoginPoll = (raw: RawClient["server.grist"]) => () =>
+  preserveEffect<GristAccountLoginPollOutput>()(
+    raw["grist.account.loginPoll"]({}).pipe(Effect.mapError(mapClientError)),
+  )
+
 const EndpointGristRunsStop = (raw: RawClient["server.grist"]) => (input: GristRunsStopInput) =>
   preserveEffect<GristRunsStopOutput>()(
     raw["grist.runs.stop"]({
@@ -1814,6 +1830,11 @@ const adaptGroupGrist = (raw: RawClient["server.grist"]) => ({
   },
   actor: { run: EndpointGristActorRun(raw), list: EndpointGristActorList(raw) },
   actorPolicy: { get: EndpointGristActorPolicyGet(raw), set: EndpointGristActorPolicySet(raw) },
+  account: {
+    get: EndpointGristAccountGet(raw),
+    loginStart: EndpointGristAccountLoginStart(raw),
+    loginPoll: EndpointGristAccountLoginPoll(raw),
+  },
   runs: { stop: EndpointGristRunsStop(raw) },
   fanout: { run: EndpointGristFanoutRun(raw), propose: EndpointGristFanoutPropose(raw) },
   conversation: {
