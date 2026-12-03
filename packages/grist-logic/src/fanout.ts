@@ -14,8 +14,14 @@ import { containerForDirectory } from "./memory/team-objects.js"
  * merged back under the D-FAN3 policy:
  *
  * - the spine (S-FAN0) grades each run inside its worktree exactly
- *   as it grades a single run, and that per-run grade stays recorded
- *   on the outcome — but it does not decide landing;
+ *   as it grades a single run, and that per-run grade stays on the
+ *   outcome — but it does not decide landing, and it is not what a
+ *   landed subtask's session is recorded with: sessions are recorded
+ *   after the settle, and a landed subtask's session carries the
+ *   settled grade (a partitioned task fails every worktree check
+ *   alone, so the per-run grade would read "failed" forever on work
+ *   that landed verified). Held subtasks keep their per-run grade —
+ *   their session is the honest record of the run itself;
  * - landing is decided by the COMBINED result: every subtask whose
  *   run succeeded and changed something is committed to its branch
  *   and merged, in subtask order, into a scratch integration branch,
@@ -222,6 +228,10 @@ export async function executeFanoutRun(input: FanoutRunRequest): Promise<FanoutR
   // Run every subtask in parallel through the single-run spine, each
   // in its own worktree, all posting into the one conversation. The
   // spine grades each run against its worktree before returning.
+  // The sessions are NOT recorded yet: recording waits for the
+  // settle, so a landed subtask's session can carry the settled
+  // grade instead of its per-worktree grade.
+  const transfers: Array<ActorSessionTransfer | undefined> = []
   const outcomes = await Promise.all(
     subtasks.map(async (subtask, index): Promise<FanoutSubtaskOutcome> => {
       const startedAt = Date.now()
@@ -250,7 +260,7 @@ export async function executeFanoutRun(input: FanoutRunRequest): Promise<FanoutR
       }))
       const endedAt = Date.now()
       if (result.kind === "error") return { ...base, error: result.message, endedAt }
-      await input.host.recordTransfer(result.transfer).catch(() => undefined)
+      transfers[index] = result.transfer
       return {
         ...base,
         driver: result.driver,
@@ -369,6 +379,19 @@ export async function executeFanoutRun(input: FanoutRunRequest): Promise<FanoutR
 
   const landed = outcomes.filter((outcome) => outcome.landed).length
   const status = landed === outcomes.length ? "succeeded" : landed > 0 ? "partial" : "failed"
+
+  // Record the subtask sessions now that the settle has spoken, in
+  // subtask order, before the summary: a landed subtask's session
+  // carries the settled grade; a held subtask's keeps the per-run
+  // grade its transfer was built with.
+  for (const outcome of outcomes) {
+    const transfer = transfers[outcome.index]
+    if (!transfer) continue
+    if (outcome.landed && outcome.grade)
+      transfer.info.metadata = { ...transfer.info.metadata, outcome_grade: outcome.grade }
+    await input.host.recordTransfer(transfer).catch(() => undefined)
+  }
+
   const summaryTransfer = buildSummaryTransfer(input, { fanoutID, conversationID, status, outcomes })
   return { kind: "completed", fanoutID, conversationID, status, subtasks: outcomes, summaryTransfer }
 }

@@ -263,6 +263,9 @@ describe("executeFanoutRun", () => {
       // The summary's grade is the landed work's grade, not the held
       // subtask's: the verified landing is the fan-out's outcome.
       expect(result.summaryTransfer.info.metadata).toMatchObject({ fanout_status: "partial", outcome_grade: "verified" })
+      // The landed subtask's session records the settled grade; the
+      // held subtask's session keeps its own failed run grade.
+      expect(recorded.map((transfer) => transfer.info.metadata.outcome_grade)).toEqual(["verified", "failed"])
     },
     60000,
   )
@@ -304,6 +307,11 @@ describe("executeFanoutRun", () => {
       expect(result.status).toBe("succeeded")
       // The combined grade replaces the per-worktree failures.
       expect(result.subtasks.map((subtask) => subtask.grade)).toEqual(["verified", "verified"])
+      // And the recorded sessions carry the settled grade too: each
+      // worktree graded failed alone, so a session recorded at run
+      // time would read "failed" forever on work that landed
+      // verified (the app showed exactly that, 2026-12-03).
+      expect(recorded.map((transfer) => transfer.info.metadata.outcome_grade)).toEqual(["verified", "verified"])
       expect(result.subtasks.every((subtask) => subtask.landed)).toBe(true)
       expect(fs.readFileSync(path.join(dir, "part-a.txt"), "utf8")).toContain("right")
       expect(fs.readFileSync(path.join(dir, "part-b.txt"), "utf8")).toContain("right")
@@ -366,6 +374,10 @@ describe("executeFanoutRun", () => {
       // is what kept it out of the checkout.
       expect(second?.grade).toBe("verified")
       expect(second?.heldReason).toContain("rolled back")
+      // Both sessions record "verified": the landed one by the
+      // settle, the held one because its own run genuinely verified
+      // alone — holding is a landing decision, not a run failure.
+      expect(recorded.map((transfer) => transfer.info.metadata.outcome_grade)).toEqual(["verified", "verified"])
       expect(fs.existsSync(path.join(dir, "part-a.txt"))).toBe(true)
       expect(fs.existsSync(path.join(dir, "part-b.txt"))).toBe(false)
       expect(branches(dir)).toEqual([second?.branch])
