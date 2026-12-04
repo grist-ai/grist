@@ -38,7 +38,7 @@ import {
   type ActorSessionTransfer,
   type MemoryRecord,
 } from "@grist-ai/logic"
-import { Effect, Schema } from "effect"
+import { Cause, Effect, Schema } from "effect"
 import { HttpApiBuilder, HttpApiSchema } from "effect/http-api"
 import { readFile } from "node:fs/promises"
 import { Api } from "../api"
@@ -57,6 +57,42 @@ export const GristHandler = HttpApiBuilder.group(Api, "server.grist", (handlers)
     const environments = yield* EnvironmentRegistry.Service
     const checkpoints = yield* EnvironmentCheckpoint.Service
     const conversations = yield* ConversationRegistry.Service
+    // Recording a settled run as a session is bookkeeping: the
+    // run's result is already true (and its graded memory record
+    // already written by the spine) before this step runs. The
+    // import goes through the bus and its projector, which can
+    // stall behind a busy event queue, so the recording is bounded
+    // and best-effort — a slow or failed recording is logged and
+    // the run's response still returns, never held hostage. (Seen
+    // live 2026-12-03: a stopped opencode run settled and recorded
+    // its memory entry in ~0.1s while this import stalled for the
+    // rest of the app session, leaving the composer showing the run
+    // as in flight until the app relaunched.)
+    const recordSession = (raw: ActorSessionTransfer, directory: string) =>
+      Schema.decodeUnknownEffect(SessionTransfer.Data)(raw).pipe(
+        Effect.flatMap((data) =>
+          transfer.import({
+            data: { info: data.info, messages: data.messages },
+            location: { directory: AbsolutePath.make(directory) },
+          }),
+        ),
+        Effect.timeoutOrElse({
+          duration: "30 seconds",
+          orElse: () =>
+            Effect.logError("grist: recording a settled run as a session timed out; the run result stands", {
+              sessionID: raw.info.id,
+            }),
+        }),
+        Effect.catchCause((cause) =>
+          Cause.hasInterruptsOnly(cause)
+            ? Effect.interrupt
+            : Effect.logError("grist: recording a settled run as a session failed; the run result stands", {
+                cause,
+                sessionID: raw.info.id,
+              }),
+        ),
+        Effect.asVoid,
+      )
     return handlers
       .handle("grist.actor.list", () =>
         Effect.gen(function* () {
@@ -165,26 +201,10 @@ export const GristHandler = HttpApiBuilder.group(Api, "server.grist", (handlers)
           })
           if (result.kind === "error") return yield* new InvalidRequestError({ message: result.message })
           // Record the settled transcript through the same transfer
-          // service the import endpoint uses; the run is not recorded
-          // until this lands, exactly as on the CLI surface.
-          const data = yield* Schema.decodeUnknownEffect(SessionTransfer.Data)(result.transfer).pipe(
-            Effect.mapError(
-              () => new InvalidRequestError({ message: "Could not record the actor run as a session" }),
-            ),
-          )
-          yield* transfer
-            .import({
-              data: { info: data.info, messages: data.messages },
-              location: { directory: AbsolutePath.make(directory) },
-            })
-            .pipe(
-              Effect.mapError(
-                (error) =>
-                  new InvalidRequestError({
-                    message: `Could not record the actor run as a session: ${error instanceof Error ? error.message : "unknown error"}`,
-                  }),
-              ),
-            )
+          // service the import endpoint uses — bounded and
+          // best-effort (see recordSession): the response carries
+          // the run's result whether or not the recording lands.
+          yield* recordSession(result.transfer, directory)
           return {
             sessionID: result.sessionID,
             conversationID: result.conversationID,
@@ -366,27 +386,10 @@ export const GristHandler = HttpApiBuilder.group(Api, "server.grist", (handlers)
           // each settled subtask session is recorded through the
           // transfer service as it completes.
           const run = Effect.runPromiseWith(yield* Effect.context())
-          const importOne = (raw: ActorSessionTransfer) =>
-            Schema.decodeUnknownEffect(SessionTransfer.Data)(raw).pipe(
-              Effect.mapError(
-                () => new InvalidRequestError({ message: "Could not record the fan-out session" }),
-              ),
-              Effect.flatMap((data) =>
-                transfer
-                  .import({
-                    data: { info: data.info, messages: data.messages },
-                    location: { directory: AbsolutePath.make(directory) },
-                  })
-                  .pipe(
-                    Effect.mapError(
-                      (error) =>
-                        new InvalidRequestError({
-                          message: `Could not record the fan-out session: ${error instanceof Error ? error.message : "unknown error"}`,
-                        }),
-                    ),
-                  ),
-              ),
-            )
+          // Bounded and best-effort like the actor run's recording
+          // (see recordSession): a fan-out's settled work is never
+          // held back by a stalled session recording.
+          const importOne = (raw: ActorSessionTransfer) => recordSession(raw, directory)
           const result = yield* Effect.tryPromise({
             try: () =>
               executeFanoutRun({
