@@ -580,6 +580,26 @@ describe("runOpencodeActor", () => {
     expect(run.status).toBe("interrupted")
   })
 
+  test("aborting settles promptly even when the child leaves a grandchild holding the pipe", async () => {
+    // opencode's shape: the CLI spawns its own server child, which
+    // inherits the CLI's stdout. Killing only the CLI leaves the
+    // grandchild holding the pipe open, and a runner that settles on
+    // stream close hangs — the run never lands after a stop.
+    const dir = stubDir({ stub: "#!/bin/sh\nsleep 30 &\nwait\n" })
+    const controller = new AbortController()
+    const started = Date.now()
+    const pending = runOpencodeActor({
+      adapter: adapterFor(path.join(dir, "stub")),
+      prompt: "fix",
+      directory: dir,
+      signal: controller.signal,
+    })
+    setTimeout(() => controller.abort(), 100)
+    const run = await pending
+    expect(run.status).toBe("interrupted")
+    expect(Date.now() - started).toBeLessThan(15_000)
+  }, 40_000)
+
   test("instructions ride the inline-config agent channel: --agent plus OPENCODE_CONFIG_CONTENT", async () => {
     const dir = stubDir({
       "opencode-args": [

@@ -313,9 +313,16 @@ type ActorProcessOutcome = {
 /**
  * Spawn one driver CLI and collect its output under the adapter
  * contract's process discipline: the child runs in the target
- * directory, an abort sends SIGTERM (the contract's Cancel
- * operation), and a spawn failure is reported back rather than
- * thrown, so the runner can grade it as "unavailable".
+ * directory in its own process group, an abort sends SIGTERM to
+ * the whole group (the contract's Cancel operation) and escalates
+ * to SIGKILL if the tree does not die, and a spawn failure is
+ * reported back rather than thrown, so the runner can grade it as
+ * "unavailable". The group discipline is load-bearing: several
+ * CLIs spawn their own server child (opencode's standalone server)
+ * which inherits the CLI's stdout pipe, so killing only the CLI
+ * leaves the grandchild holding the pipe open — and this promise
+ * settles on the child's close event, which waits for the pipes,
+ * so the run would hang long after a stop.
  */
 function spawnActorProcess(input: {
   command: string
@@ -333,6 +340,7 @@ function spawnActorProcess(input: {
       // before starting work, so the default open pipe blocks the
       // child forever. "ignore" hands it /dev/null instead.
       stdio: ["ignore", "pipe", "pipe"],
+      ...(process.platform !== "win32" ? { detached: true } : {}),
       ...(input.env ? { env: { ...process.env, ...input.env } } : {}),
     })
     const stdoutChunks: Buffer[] = []
@@ -340,14 +348,35 @@ function spawnActorProcess(input: {
     let settled = false
     let aborted = false
     let spawnError: Error | undefined
+    let graceTimer: ReturnType<typeof setTimeout> | undefined
+    const signalTree = (signal: NodeJS.Signals) => {
+      if (process.platform !== "win32" && child.pid) {
+        try {
+          process.kill(-child.pid, signal)
+          return
+        } catch {
+          // The group is already gone; fall through to the child.
+        }
+      }
+      child.kill(signal)
+    }
     const onAbort = () => {
       aborted = true
-      child.kill("SIGTERM")
+      signalTree("SIGTERM")
+      graceTimer = setTimeout(() => {
+        // The tree ignored SIGTERM, or something outside the group
+        // still holds a pipe: force the streams shut so the close
+        // event fires and the run settles as interrupted.
+        signalTree("SIGKILL")
+        child.stdout?.destroy()
+        child.stderr?.destroy()
+      }, 2500)
     }
     input.signal?.addEventListener("abort", onAbort, { once: true })
     const settle = (outcome: ActorProcessOutcome) => {
       if (settled) return
       settled = true
+      if (graceTimer) clearTimeout(graceTimer)
       input.signal?.removeEventListener("abort", onAbort)
       resolve(outcome)
     }
