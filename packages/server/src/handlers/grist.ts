@@ -60,14 +60,17 @@ export const GristHandler = HttpApiBuilder.group(Api, "server.grist", (handlers)
     // Recording a settled run as a session is bookkeeping: the
     // run's result is already true (and its graded memory record
     // already written by the spine) before this step runs. The
-    // import goes through the bus and its projector, which can
-    // stall behind a busy event queue, so the recording is bounded
-    // and best-effort — a slow or failed recording is logged and
-    // the run's response still returns, never held hostage. (Seen
-    // live 2026-12-03: a stopped opencode run settled and recorded
-    // its memory entry in ~0.1s while this import stalled for the
-    // rest of the app session, leaving the composer showing the run
-    // as in flight until the app relaunched.)
+    // import resolves the project through spawned git calls, and
+    // on macOS a spawned git's completion signal can be lost — the
+    // child exits and the run never returns — which wedged this
+    // import past every in-process timeout (seen live 2026-12-03
+    // and 2026-12-04: the run settled and recorded its memory
+    // entry in ~0.1s while the response never came back, leaving
+    // the composer showing the run as in flight). So handlers
+    // return the run's result FIRST and record through
+    // recordDetached; the recording itself stays bounded and
+    // logged on failure, and the git reads beneath it now carry
+    // their own timeouts.
     const recordSession = (raw: ActorSessionTransfer, directory: string) =>
       Schema.decodeUnknownEffect(SessionTransfer.Data)(raw).pipe(
         Effect.flatMap((data) =>
@@ -93,6 +96,12 @@ export const GristHandler = HttpApiBuilder.group(Api, "server.grist", (handlers)
         ),
         Effect.asVoid,
       )
+    // Fire-and-forget recording: the fiber is detached, so even a
+    // recording that wedges below Effect's interruption (the lost
+    // git completion above) cannot hold the response that has
+    // already been returned.
+    const recordDetached = (raw: ActorSessionTransfer, directory: string) =>
+      recordSession(raw, directory).pipe(Effect.forkDetach, Effect.asVoid)
     return handlers
       .handle("grist.actor.list", () =>
         Effect.gen(function* () {
@@ -200,11 +209,10 @@ export const GristHandler = HttpApiBuilder.group(Api, "server.grist", (handlers)
               }),
           })
           if (result.kind === "error") return yield* new InvalidRequestError({ message: result.message })
-          // Record the settled transcript through the same transfer
-          // service the import endpoint uses — bounded and
-          // best-effort (see recordSession): the response carries
-          // the run's result whether or not the recording lands.
-          yield* recordSession(result.transfer, directory)
+          // The response below carries the run's result; recording
+          // the settled transcript happens in the background (see
+          // recordDetached) and can never hold it back.
+          yield* recordDetached(result.transfer, directory)
           return {
             sessionID: result.sessionID,
             conversationID: result.conversationID,
@@ -386,10 +394,12 @@ export const GristHandler = HttpApiBuilder.group(Api, "server.grist", (handlers)
           // each settled subtask session is recorded through the
           // transfer service as it completes.
           const run = Effect.runPromiseWith(yield* Effect.context())
-          // Bounded and best-effort like the actor run's recording
-          // (see recordSession): a fan-out's settled work is never
-          // held back by a stalled session recording.
-          const importOne = (raw: ActorSessionTransfer) => recordSession(raw, directory)
+          // Subtask and summary sessions are recorded in the
+          // background like the actor run's (see recordDetached):
+          // the engine already treats recordTransfer as
+          // best-effort, and each import is an independent session
+          // row, so landing order between them does not matter.
+          const importOne = (raw: ActorSessionTransfer) => recordDetached(raw, directory)
           const result = yield* Effect.tryPromise({
             try: () =>
               executeFanoutRun({
@@ -477,8 +487,9 @@ export const GristHandler = HttpApiBuilder.group(Api, "server.grist", (handlers)
               }),
           })
           if (result.kind === "error") return yield* new InvalidRequestError({ message: result.message })
-          // The lineage summary session lands last, after every
-          // subtask session the engine handed to recordTransfer.
+          // The lineage summary session is recorded in the
+          // background, like the subtask sessions handed to
+          // recordTransfer during the run.
           yield* importOne(result.summaryTransfer)
           return {
             fanoutID: result.fanoutID,

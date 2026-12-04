@@ -1322,10 +1322,17 @@ interface Result {
 }
 
 function run(cwd: string, proc: AppProcess.Interface, args: string[]) {
-  return execute(cwd, proc, args).pipe(Effect.orElseSucceed(() => ({ exitCode: 1, text: "", stderr: "" })))
+  // The read-only queries routed through here (discover, remote,
+  // roots, head, branch) are all local and fast. The timeout exists
+  // because a spawned git whose completion signal is lost — seen on
+  // macOS, where the child had exited and the run never returned —
+  // would otherwise hang the caller forever.
+  return execute(cwd, proc, args, { timeout: "30 seconds" }).pipe(
+    Effect.orElseSucceed(() => ({ exitCode: 1, text: "", stderr: "" })),
+  )
 }
 
-function execute(cwd: string, proc: AppProcess.Interface, args: string[]) {
+function execute(cwd: string, proc: AppProcess.Interface, args: string[], options?: AppProcess.RunOptions) {
   return proc
     .run(
       ChildProcess.make(gitExecutable, args, {
@@ -1333,6 +1340,7 @@ function execute(cwd: string, proc: AppProcess.Interface, args: string[]) {
         extendEnv: true,
         stdin: "ignore",
       }),
+      options,
     )
     .pipe(
       Effect.map(
