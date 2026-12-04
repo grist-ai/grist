@@ -11,7 +11,8 @@ import type { CodeMapProvider, ProviderStatus, QueryInput } from "./types.js"
 /**
  * Graphify provider: reads `graph.json` (NetworkX node-link) from disk.
  * Default path: `$GRIST_GRAPHIFY_PATH` or `<cwd>/graphify-out/graph.json`.
- * Build offline with Graphify CLI / skill — zero API cost for code AST pass.
+ * The graph is built by Grist's own native extraction pass
+ * (build.ts / extract.ts) — no external tool, zero API cost.
  */
 export function createGraphifyProvider(input?: {
   cwd?: string
