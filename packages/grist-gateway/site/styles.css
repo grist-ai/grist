@@ -1466,6 +1466,21 @@ input:focus {
   color: var(--accent);
 }
 
+.dash-group-label {
+  font-size: 0.78rem;
+  letter-spacing: 0.14em;
+  text-transform: uppercase;
+  color: var(--muted);
+  font-weight: 600;
+  margin: 0 0 0.4rem;
+  max-width: 980px;
+}
+
+.dash-group-note {
+  max-width: 720px;
+  margin: 0 0 1rem;
+}
+
 .key-form {
   display: flex;
   flex-wrap: wrap;

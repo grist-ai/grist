@@ -98,6 +98,7 @@ const SITE_PAGES = new Set([
   "/",
   "/login",
   "/dashboard",
+  "/dashboard/usage",
   "/dashboard/api",
   "/dashboard/models",
   "/dashboard/provider",

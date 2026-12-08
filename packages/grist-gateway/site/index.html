@@ -1084,7 +1084,7 @@ grist run --format json --auto -s "$SESSION_ID" "Continue: …" &lt; /dev/null</
       <section class="dash-head">
         <div>
           <p class="eyebrow" id="plan-kicker">[ beta ]</p>
-          <h1 id="dash-title">Usage</h1>
+          <h1 id="dash-title">Home</h1>
         </div>
         <div class="dash-actions">
           <a href="/admin" data-auth="admin" hidden>Admin</a>
@@ -1092,34 +1092,95 @@ grist run --format json --auto -s "$SESSION_ID" "Continue: …" &lt; /dev/null</
         </div>
       </section>
       <nav class="dash-tabs" aria-label="Dashboard">
-        <a href="/dashboard" data-dash="usage">Usage</a>
-        <a href="/dashboard/api" data-dash="api">API keys</a>
-        <a href="/dashboard/models" data-dash="models">Models</a>
-        <a href="/dashboard/provider" data-dash="provider">Provider</a>
+        <a href="/dashboard" data-dash="home">Home</a>
         <a href="/dashboard/team" data-dash="team">Team</a>
         <a href="/dashboard/inbox" data-dash="inbox">Inbox <span id="inbox-badge" class="badge" hidden></span></a>
       </nav>
+      <p class="dash-group-label">Gateway</p>
+      <p class="muted dash-group-note">
+        These settings cover gateway runs: the fallback for members without
+        their own agent subscription, and the enterprise path with team
+        policy, caps, and audit.
+      </p>
+      <nav class="dash-tabs" aria-label="Gateway">
+        <a href="/dashboard/usage" data-dash="usage">Usage</a>
+        <a href="/dashboard/api" data-dash="api">API keys</a>
+        <a href="/dashboard/provider" data-dash="provider">Provider</a>
+        <a href="/dashboard/models" data-dash="models">Models</a>
+      </nav>
       <p class="error" id="dash-error" hidden></p>
-      <p class="remain" id="remain">—</p>
-      <div class="bar" aria-hidden="true"><span id="spent-bar"></span></div>
-      <p class="muted" id="cap-line"></p>
-      <form id="cap-form" class="cap-form" hidden>
-        <label for="cap-input">Spend cap (USD)</label>
-        <input id="cap-input" type="number" min="1" step="0.01" inputmode="decimal" />
-        <button type="submit">Update cap</button>
-        <span class="muted" id="cap-msg" role="status"></span>
-      </form>
-      <div id="dash-panel-usage">
+      <div id="dash-panel-home">
+        <p class="lede">
+          Signed in as <strong id="home-email">…</strong>.
+          Your Grist user ID is <code id="home-user-id">—</code>: it is how a
+          team owner adds you, and it is safe to share.
+        </p>
+        <section class="install">
+          <h2>Rune, the Grist desktop app</h2>
+          <p>
+            Rune runs the coding agents you already pay for, on your machine
+            and your subscriptions. What it adds is what those agents lack on
+            their own: verified memory that briefs every run, a grade on
+            every outcome, fan-out across agents, and a map of your code.
+          </p>
+          <p>
+            <a class="btn" href="/releases/Grist-0.1.0.dmg">Download for macOS</a>
+          </p>
+          <p class="muted">
+            Sign in to Rune with this same account and your team memory,
+            policy, and inbox are already there.
+          </p>
+        </section>
+        <section class="install">
+          <h2>Team</h2>
+          <p class="muted" id="home-team-line">Loading…</p>
+          <p><a href="/dashboard/team">Open Team</a></p>
+        </section>
+        <section class="install">
+          <h2>Inbox</h2>
+          <p class="muted" id="home-inbox-line">
+            Decisions from unattended runs wait here for a human.
+          </p>
+          <p><a href="/dashboard/inbox">Open Inbox</a></p>
+        </section>
+      </div>
+      <div id="dash-panel-usage" hidden>
+        <p class="lede">
+          This is gateway usage only: fallback runs for members without
+          their own agent subscription, hosted runs, and enterprise traffic.
+          Work Rune does with your own agents runs on your subscriptions and
+          never appears here.
+        </p>
+        <p class="remain" id="remain">—</p>
+        <div class="bar" aria-hidden="true"><span id="spent-bar"></span></div>
+        <p class="muted" id="cap-line"></p>
+        <form id="cap-form" class="cap-form" hidden>
+          <label for="cap-input">Spend cap (USD)</label>
+          <input id="cap-input" type="number" min="1" step="0.01" inputmode="decimal" />
+          <button type="submit">Update cap</button>
+          <span class="muted" id="cap-msg" role="status"></span>
+        </form>
+        <section class="install">
+          <h2>Spend by rung</h2>
+        </section>
         <section class="rungs" id="rungs"></section>
         <section class="install">
           <h2>CLI</h2>
+          <p class="muted">
+            Sign the CLI in to this account for gateway runs:
+          </p>
           <pre id="cli"></pre>
         </section>
       </div>
       <div id="dash-panel-api" hidden>
         <p class="lede">
-          Keys let agents like Muse run Grist on a VM, billed to this account.
-          Store the secret in a vault. Never in chat, never in a skill file.
+          API keys let an agent or a script act for this account on the
+          gateway: starting fallback runs, reading usage, and calling the
+          team endpoint. They are not how Rune works. Rune signs in with
+          your account and runs your own agents on your machine. Create a
+          key when something needs to run Grist without you: an agent on a
+          VM, a hosted runner, a connector. Store the secret in a vault.
+          Never in chat, never in a skill file.
         </p>
         <section class="install">
           <h2>On the agent VM</h2>
@@ -1146,9 +1207,9 @@ grist run --format json --auto -s "$SESSION_ID" "Continue: …" &lt; /dev/null</
           <h2>Meta Muse connector</h2>
           <p class="muted">
             Mint a scoped token for Meta's Muse: it can route tasks, run
-            completions, and read spend on this account — but can never see or
-            change your provider keys, mint keys, or change caps. Paste it into
-            Muse as a custom connector credential. It is shown once.
+            completions, and read spend on this account, but it can never see
+            or change your provider keys, mint keys, or change caps. Paste it
+            into Muse as a custom connector credential. It is shown once.
           </p>
           <button class="btn" type="button" id="mcn-mint">Mint connector token</button>
           <section class="key-secret" id="mcn-secret" hidden>
@@ -1162,9 +1223,12 @@ grist run --format json --auto -s "$SESSION_ID" "Continue: …" &lt; /dev/null</
       </div>
       <div id="dash-panel-models" hidden>
         <p class="lede">
-          Each ladder rung has a default model. Override any rung with a model
-          id your provider serves — clearing the field restores the default.
-          Overrides apply to every request on this account.
+          Gateway runs pick a model by rung: cheapest, medium, frontier,
+          premium. Each rung has a default model. Override any rung with a
+          model id your provider serves; clearing the field restores the
+          default. Overrides apply to every gateway request on this account.
+          Runs Rune makes with your own agents use those agents' own models
+          and never touch these settings.
         </p>
         <section class="model-list" id="model-rows"></section>
         <form id="models-form" class="key-form">
@@ -1178,16 +1242,19 @@ grist run --format json --auto -s "$SESSION_ID" "Continue: …" &lt; /dev/null</
           Loading…
         </p>
         <p class="lede">
-          Bring your own inference key — OpenRouter, Vercel AI Gateway, or any
-          OpenAI-compatible endpoint. Every model call Grist makes, including
-          the Jev gate's own judgments, bills to that key at your provider's
-          rates. Without a key, inference runs on Grist's gateway key.
+          Gateway runs need an inference key. Attach one here and every
+          gateway call on this account, including the gate's own judgments,
+          bills to that key at your provider's rates: OpenRouter, Vercel AI
+          Gateway, or any OpenAI-compatible endpoint. Without a key, gateway
+          inference runs on Grist's own key, inside your spend cap. Teams on
+          the enterprise path attach their key here so policy, caps, and
+          audit stay in one place.
         </p>
         <p class="lede">
           Attach <strong>one key</strong>, and make it an AI gateway key
           (OpenRouter or Vercel AI Gateway): a gateway key reaches every model
-          on every rung. A direct provider key (e.g. Anthropic-only) also works,
-          but then every rung is limited to that provider's models.
+          on every rung. A direct provider key also works, but then every rung
+          is limited to that provider's models.
         </p>
         <form id="provider-form" class="key-form">
           <div>
@@ -1213,8 +1280,8 @@ grist run --format json --auto -s "$SESSION_ID" "Continue: …" &lt; /dev/null</
       </div>
       <div id="dash-panel-team" hidden>
         <p class="lede">
-          Your Grist user ID is how a team owner adds you. Share it freely —
-          it is not a password and cannot sign you in. One person can only
+          Your Grist user ID is how a team owner adds you. Share it freely.
+          It is not a password and cannot sign you in. One person can only
           be in one team.
         </p>
         <section class="install">
@@ -1259,7 +1326,7 @@ grist run --format json --auto -s "$SESSION_ID" "Continue: …" &lt; /dev/null</
           <h2>Team filesystem</h2>
           <p class="muted">
             Everything your team's agents share: verified memory, skills,
-            agent definitions, and run artifacts — versioned, authored,
+            agent definitions, and run artifacts, versioned, authored,
             and curated by the same mechanical policy.
           </p>
           <p class="muted" id="team-fs-summary"></p>
@@ -1437,7 +1504,7 @@ grist run --format json --auto -s "$SESSION_ID" "Continue: …" &lt; /dev/null</
       </div>
       <div id="dash-panel-inbox" hidden>
         <p class="lede">
-          Decisions waiting on a human from unattended runs — listener
+          Decisions waiting on a human from unattended runs: listener
           runs that would breach their spend envelope, escalations with
           nobody present, and questions a run posted on purpose. Nothing
           here comes from attended sessions or memory curation, and an
@@ -1459,7 +1526,7 @@ grist run --format json --auto -s "$SESSION_ID" "Continue: …" &lt; /dev/null</
           <h1 id="admin-title">Account codes</h1>
         </div>
         <div class="dash-actions">
-          <a href="/dashboard">Usage</a>
+          <a href="/dashboard">Dashboard</a>
           <button class="text-btn sign-out" type="button">Sign out</button>
         </div>
       </section>
@@ -2002,7 +2069,7 @@ grist run --format json --auto -s "$SESSION_ID" "Continue: …" &lt; /dev/null</
     <script>
       (() => {
         const path = location.pathname.replace(/\/+$/, "") || "/"
-        if (path === "/admin" || path === "/admin/requests" || path === "/dashboard" || path === "/dashboard/api" || path === "/dashboard/models") {
+        if (path === "/admin" || path === "/admin/requests" || path === "/dashboard" || path === "/dashboard/usage" || path === "/dashboard/api" || path === "/dashboard/models") {
           for (const main of document.querySelectorAll("main")) main.hidden = true
           return
         }
@@ -2010,6 +2077,7 @@ grist run --format json --auto -s "$SESSION_ID" "Continue: …" &lt; /dev/null</
           "/": "view-home",
           "/login": "view-login",
           "/dashboard": "view-dashboard",
+          "/dashboard/usage": "view-dashboard",
           "/dashboard/api": "view-dashboard",
           "/dashboard/models": "view-dashboard",
           "/admin": "view-admin",

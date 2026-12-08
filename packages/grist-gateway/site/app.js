@@ -29,6 +29,7 @@ const views = {
   "/": "view-home",
   "/login": "view-login",
   "/dashboard": "view-dashboard",
+  "/dashboard/usage": "view-dashboard",
   "/dashboard/api": "view-dashboard",
   "/dashboard/models": "view-dashboard",
   "/dashboard/provider": "view-dashboard",
@@ -48,7 +49,8 @@ const views = {
 const titles = {
   "/": "Grist — a complete coding-agent harness",
   "/login": "Sign in — Grist",
-  "/dashboard": "Usage — Grist",
+  "/dashboard": "Home — Grist",
+  "/dashboard/usage": "Usage — Grist",
   "/dashboard/api": "API keys — Grist",
   "/dashboard/models": "Models — Grist",
   "/dashboard/provider": "Provider — Grist",
@@ -70,13 +72,15 @@ const descriptions = {
   "/login":
     "Sign in to Grist or create an account — your API key and dashboard are ready on the spot. Bring your own provider key for inference.",
   "/dashboard":
-    "Grist dashboard: usage broken down by ladder rung, spend caps, API keys for agents, and per-rung model overrides.",
+    "Grist dashboard: your account, the Rune desktop app, your team, and your inbox at a glance. Rune runs the coding agents you already pay for and adds verified memory and graded outcomes.",
+  "/dashboard/usage":
+    "Grist gateway usage: spend on fallback and enterprise gateway runs, broken down by rung, with your spend cap. Runs Rune makes with your own agents never appear here.",
   "/dashboard/api":
-    "Mint Grist API keys so agents like Muse can run coding tasks on a VM, billed to your account.",
+    "Mint Grist API keys so an agent or a script can act for your account on the gateway: fallback runs, usage reads, and the team endpoint.",
   "/dashboard/inbox":
-    "Grist inbox: cross-boundary decisions from unattended runs — envelope-breach parks, escalations, and posted questions — waiting on a human.",
+    "Grist inbox: cross-boundary decisions from unattended runs, envelope-breach parks, escalations, and posted questions, waiting on a human.",
   "/dashboard/models":
-    "Override any Grist ladder rung with a model id your provider serves. Clearing a field restores the default.",
+    "Override any Grist ladder rung for gateway runs with a model id your provider serves. Clearing a field restores the default.",
   "/admin": "Grist admin: mint account codes with preset spend caps for testers and special cases.",
   "/docs":
     "Grist docs: install the CLI, sign in, start in a repo, and understand the gate, specialists, SoL-Pi, and spend.",
@@ -361,8 +365,9 @@ async function route() {
       void loadAdmin()
       return
     }
-    setDashTab("usage")
+    setDashTab("home")
     void loadDashboard()
+    void loadHome()
     return
   }
   if (path === "/admin") {
@@ -378,7 +383,7 @@ async function route() {
     void loadAdmin()
     return
   }
-  if (path === "/dashboard" || path === "/dashboard/api" || path === "/dashboard/models" || path === "/dashboard/provider" || path === "/dashboard/team" || path === "/dashboard/inbox") {
+  if (path === "/dashboard" || path === "/dashboard/usage" || path === "/dashboard/api" || path === "/dashboard/models" || path === "/dashboard/provider" || path === "/dashboard/team" || path === "/dashboard/inbox") {
     if (!signedIn()) {
       history.replaceState(null, "", "/login")
       show("view-login")
@@ -386,10 +391,11 @@ async function route() {
       return
     }
     show("view-dashboard")
-    setDashTab(path === "/dashboard/api" ? "api" : path === "/dashboard/models" ? "models" : path === "/dashboard/provider" ? "provider" : path === "/dashboard/team" ? "team" : path === "/dashboard/inbox" ? "inbox" : "usage")
+    setDashTab(path === "/dashboard/usage" ? "usage" : path === "/dashboard/api" ? "api" : path === "/dashboard/models" ? "models" : path === "/dashboard/provider" ? "provider" : path === "/dashboard/team" ? "team" : path === "/dashboard/inbox" ? "inbox" : "home")
     setAuthNav()
     void loadDashboard()
     void refreshInboxBadge()
+    if (path === "/dashboard") void loadHome()
     if (path === "/dashboard/api") void loadApiKeys()
     if (path === "/dashboard/models") void loadModels()
     if (path === "/dashboard/provider") void loadProvider()
@@ -429,7 +435,7 @@ async function loadDashboard() {
     fail(
       error,
       response.status === 402
-        ? "Spend cap reached. Raise it below to keep running."
+        ? "Spend cap reached for gateway runs. Raise it under Usage to keep them running."
         : "Sign in again.",
     )
     if (response.status === 401) render()
@@ -447,16 +453,58 @@ async function loadDashboard() {
   document.getElementById("cap-msg").textContent = ""
   document.getElementById("cap-form").hidden = false
   const rungs = data.by_rung ?? {}
-  document.getElementById("rungs").innerHTML = ["cheapest", "medium", "frontier"]
+  document.getElementById("rungs").innerHTML = ["cheapest", "medium", "frontier", "premium"]
     .map((name) => `<div><strong>${name}</strong>$${(rungs[name] ?? 0).toFixed(2)}</div>`)
     .join("")
   document.getElementById("cli").textContent =
     `grist auth login --provider grist --gateway ${window.location.origin}`
 }
 
+let homeLoad = 0
+
+/** The Home panel, composed only of reads the dashboard already makes:
+ * identity from the Firebase session, team state from the same
+ * /v1/teams/mine read the Team tab uses, and the waiting count from
+ * the same inbox read behind the nav badge. Advisory only: a failed
+ * read leaves the card's default text in place. */
+async function loadHome() {
+  const gen = ++homeLoad
+  const user = state.auth?.currentUser
+  document.getElementById("home-email").textContent = user?.email || user?.displayName || "your account"
+  document.getElementById("home-user-id").textContent = state.userId || "—"
+  try {
+    const mine = await teamCall("/v1/teams/mine")
+    if (gen !== homeLoad) return
+    if (mine.status === 200) {
+      if (mine.data.user_id) document.getElementById("home-user-id").textContent = mine.data.user_id
+      const team = mine.data.team
+      const members = team?.members?.length ?? 0
+      document.getElementById("home-team-line").textContent = team
+        ? `You are the ${team.role} of ${team.name} (${members} ${members === 1 ? "member" : "members"}). Shared verified memory, skills, and policy live on the Team tab.`
+        : "You are not in a team yet. Create one, or share your user ID with a team owner to be added to theirs."
+    }
+  } catch {
+    // Home cards are advisory; the Team tab is the source of truth.
+  }
+  try {
+    const res = await teamCall("/v1/inbox/list", { state: "pending", limit: 200 })
+    if (gen !== homeLoad) return
+    if (res.status === 200) {
+      const count = (res.data.items ?? []).length
+      setInboxBadge(count)
+      document.getElementById("home-inbox-line").textContent = count
+        ? `${count} ${count === 1 ? "decision is" : "decisions are"} waiting on you from unattended runs.`
+        : "Nothing is waiting on you. Decisions from unattended runs will appear here."
+    }
+  } catch {
+    // Home cards are advisory; the Inbox tab is the source of truth.
+  }
+}
+
 function setDashTab(tab) {
-  const titles = { usage: "Usage", api: "API keys", models: "Models", provider: "Provider", team: "Team", inbox: "Inbox" }
-  document.getElementById("dash-title").textContent = titles[tab] ?? "Usage"
+  const titles = { home: "Home", usage: "Usage", api: "API keys", models: "Models", provider: "Provider", team: "Team", inbox: "Inbox" }
+  document.getElementById("dash-title").textContent = titles[tab] ?? "Home"
+  document.getElementById("dash-panel-home").hidden = tab !== "home"
   document.getElementById("dash-panel-usage").hidden = tab !== "usage"
   document.getElementById("dash-panel-api").hidden = tab !== "api"
   document.getElementById("dash-panel-models").hidden = tab !== "models"
@@ -2206,7 +2254,7 @@ document.querySelectorAll('a[href^="/"]').forEach((link) => {
   link.addEventListener("click", (event) => {
     if (event.metaKey || event.ctrlKey || event.shiftKey || event.altKey) return
     const href = link.getAttribute("href")
-    if (!href || href.startsWith("/v1") || href.startsWith("/download") || href.endsWith(".md")) return
+    if (!href || href.startsWith("/v1") || href.startsWith("/download") || href.endsWith(".md") || href.endsWith(".dmg")) return
     event.preventDefault()
     history.pushState(null, "", href)
     void render()
