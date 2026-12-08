@@ -434,6 +434,11 @@ describe("gateway HTTP", () => {
     expect(html).toContain("Sign in with Google")
     expect(html).toContain("npm install -g grist-ai")
     expect(html).toContain("Download for macOS")
+    // S-ONB5: the download is the Rune dmg under /releases/, the
+    // URL convention the desktop update feed names; the Electron
+    // dmg route is no longer what the landing offers.
+    expect(html).toContain('href="/releases/Grist-0.1.0.dmg"')
+    expect(html).not.toContain("/download/grist-desktop-mac-arm64.dmg")
     expect(html).not.toContain("tally.so")
     expect(html).toContain('id="get-started"')
     expect(html).toContain("Open to everyone")
@@ -864,6 +869,42 @@ describe("gateway HTTP", () => {
     )
     expect(redirect.status).toBe(302)
     expect(redirect.headers.get("location")).toContain("grist-downloads")
+  })
+
+  test("serves the Rune update feed and dmg from /releases", async () => {
+    // The feed the repo ships: it names the current Rune release
+    // and the dmg URL on this host.
+    const feedResponse = await createGateway().fetch(
+      new Request("http://gateway.test/releases/latest.json"),
+    )
+    expect(feedResponse.status).toBe(200)
+    expect(feedResponse.headers.get("content-type")).toContain("application/json")
+    const feed = (await feedResponse.json()) as { version: string; url: string; notes: string }
+    expect(feed.version).toBe("0.1.0")
+    expect(feed.url).toBe("https://gristcode.tech/releases/Grist-0.1.0.dmg")
+    expect(feed.notes).toBe("")
+
+    // An uploaded dmg is served from the site's releases directory.
+    const root = path.join(os.tmpdir(), `grist-site-${crypto.randomUUID()}`)
+    await Bun.write(path.join(root, "releases", "Grist-0.1.0.dmg"), "dmg-bytes")
+    const gateway = createGateway({ siteRoot: root })
+    const found = await gateway.fetch(new Request("http://gateway.test/releases/Grist-0.1.0.dmg"))
+    expect(found.status).toBe(200)
+    expect(found.headers.get("content-type")).toBe("application/x-apple-diskimage")
+    expect(await found.text()).toBe("dmg-bytes")
+    const blocked = await gateway.fetch(new Request("http://gateway.test/releases/../index.html"))
+    expect(blocked.status).toBe(404)
+
+    // Without an uploaded file, the dmg redirects to the versioned
+    // asset on the grist-downloads releases repo.
+    const missingRoot = path.join(os.tmpdir(), `grist-site-${crypto.randomUUID()}`)
+    const redirect = await createGateway({ siteRoot: missingRoot }).fetch(
+      new Request("http://gateway.test/releases/Grist-0.1.0.dmg"),
+    )
+    expect(redirect.status).toBe(302)
+    expect(redirect.headers.get("location")).toBe(
+      "https://github.com/grist-ai/grist-downloads/releases/download/v0.1.0/Grist-0.1.0.dmg",
+    )
   })
 
   test("mints agent API keys that spend against the account", async () => {

@@ -178,12 +178,21 @@ const SITE_FILES: Record<string, string> = {
   "assets/hermes.png": "image/png",
   "robots.txt": "text/plain; charset=utf-8",
   "sitemap.xml": "application/xml; charset=utf-8",
+  // S-ONB5: the Rune update feed the desktop app polls once a day.
+  "releases/latest.json": "application/json; charset=utf-8",
 }
 const MAC_DMG = /^\/download\/(grist-desktop-mac-(arm64|x64)\.dmg)$/
 const PUBLIC_MAC_DMGS: Record<string, string> = {
   "grist-desktop-mac-arm64.dmg":
     "https://github.com/grist-ai/grist-downloads/releases/latest/download/grist-desktop-mac-arm64.dmg",
 }
+/**
+ * S-ONB5: versioned Rune release dmgs live under /releases/, the
+ * URL convention the update feed (releases/latest.json) names.
+ * Group 1 is the file name, group 2 its version.
+ */
+const RUNE_DMG = /^\/releases\/(Grist-(\d+\.\d+\.\d+)\.dmg)$/
+const PUBLIC_RUNE_DMG = "https://github.com/grist-ai/grist-downloads/releases/download"
 
 /**
  * Rate-limit windows. `validate` guards the invite/device endpoints per IP; `keyMint` caps API key creation per account (spec:
@@ -4063,6 +4072,8 @@ async function serveSite(root: string, pathname: string): Promise<Response> {
   if (skill) return skill
   const dmg = pathname.match(MAC_DMG)?.[1]
   if (dmg) return serveMacDmg(root, dmg)
+  const rune = pathname.match(RUNE_DMG)
+  if (rune?.[1] && rune[2]) return serveRuneDmg(root, rune[1], rune[2])
   const name = PAGE_FILES[pathname] ?? (SITE_PAGES.has(pathname) ? "index.html" : pathname.replace(/^\//, ""))
   const type = SITE_FILES[name]
   if (!type) return json(404, { error: "not found" })
@@ -4116,6 +4127,26 @@ async function serveMacDmg(root: string, name: string): Promise<Response> {
   const remote = PUBLIC_MAC_DMGS[name]
   if (remote) return Response.redirect(remote, 302)
   return json(404, { error: "not found" })
+}
+
+/**
+ * A Rune release dmg (S-ONB5): served from the site's releases/
+ * directory when the file was uploaded there, otherwise a redirect
+ * to the versioned asset on the grist-downloads releases repo,
+ * mirroring serveMacDmg's local-then-remote discipline.
+ */
+async function serveRuneDmg(root: string, name: string, version: string): Promise<Response> {
+  const file = Bun.file(path.join(root, "releases", name))
+  if (await file.exists()) {
+    return new Response(file, {
+      headers: {
+        "Content-Type": "application/x-apple-diskimage",
+        "Content-Disposition": `attachment; filename="${name}"`,
+        "Cache-Control": "public, max-age=3600",
+      },
+    })
+  }
+  return Response.redirect(`${PUBLIC_RUNE_DMG}/v${version}/${name}`, 302)
 }
 
 function json(status: number, body: unknown): Response {
