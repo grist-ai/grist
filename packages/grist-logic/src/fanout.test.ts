@@ -4,7 +4,7 @@ import fs from "node:fs"
 import os from "node:os"
 import path from "node:path"
 import type { ActorSessionTransfer } from "./actor-run"
-import { executeFanoutRun, parseFanoutProposal, type FanoutHost } from "./fanout"
+import { draftFanoutProposal, executeFanoutRun, parseFanoutProposal, type FanoutHost } from "./fanout"
 
 /**
  * S-FAN2 — Split fan-out against real git repositories with stub
@@ -631,4 +631,59 @@ describe("parseFanoutProposal", () => {
     },
     30_000,
   )
+})
+
+describe("draftFanoutProposal", () => {
+  const split = {
+    subtasks: [
+      { title: "API", message: "Build the API", actor: "codex" },
+      { title: "UI", message: "Build the UI", actor: "cursor" },
+    ],
+  }
+  const reply = ["```json", JSON.stringify(split), "```"].join("\n")
+  const actors = ["codex", "cursor"]
+
+  // A drafting session scripted by reply: each call records the
+  // prompt it was asked with and answers with the next reply.
+  const scripted = (replies: string[]) => {
+    const prompts: string[] = []
+    const draft = async (prompt: string) => {
+      prompts.push(prompt)
+      return replies[prompts.length - 1] ?? ""
+    }
+    return { draft, prompts }
+  }
+
+  test("returns the first reply's split without a repair ask", async () => {
+    const { draft, prompts } = scripted([reply])
+    const drafted = await draftFanoutProposal(draft, "Split the work", actors)
+    expect(drafted.subtasks).toEqual(split.subtasks)
+    expect(prompts).toHaveLength(1)
+  })
+
+  test("repairs once when the first reply cannot be read", async () => {
+    const { draft, prompts } = scripted(["no json here", reply])
+    const drafted = await draftFanoutProposal(draft, "Split the work", actors)
+    expect(drafted.subtasks).toEqual(split.subtasks)
+    expect(prompts).toHaveLength(2)
+    expect(prompts[1]).toContain("could not be read as a task split")
+  })
+
+  test("retries the whole step once when both replies come back empty", async () => {
+    const { draft, prompts } = scripted(["", "", reply])
+    const drafted = await draftFanoutProposal(draft, "Split the work", actors)
+    expect(drafted.subtasks).toEqual(split.subtasks)
+    expect(prompts).toHaveLength(3)
+    // The retry asks the same first question again, word for word.
+    expect(prompts[2]).toBe(prompts[0])
+  })
+
+  test("stops after the one retry and hands back the final attempt's replies", async () => {
+    const { draft, prompts } = scripted(["", "first garbage", "", "final garbage"])
+    const drafted = await draftFanoutProposal(draft, "Split the work", actors)
+    expect(drafted.subtasks).toBeUndefined()
+    expect(prompts).toHaveLength(4)
+    expect(drafted.firstText).toBe("")
+    expect(drafted.repairText).toBe("final garbage")
+  })
 })

@@ -596,6 +596,40 @@ export function parseFanoutProposal(text: string): FanoutSubtaskInput[] | undefi
   return undefined
 }
 
+export type FanoutProposalDraft = {
+  subtasks: FanoutSubtaskInput[] | undefined
+  firstText: string
+  repairText: string
+}
+
+/**
+ * The drafting step behind a propose, driven through the caller's
+ * `draft` (one generation against the drafting session): ask for
+ * the split, and if the reply cannot be read, ask once more with
+ * the repair prompt. If the step still yields nothing — the
+ * empty-reply flake, where the drafting model returns blank or
+ * unreadable text for both asks and a plain retry of the same
+ * propose succeeds (seen live 2026-12-02, cheapest rung) — run the
+ * whole step once more with the same inputs before giving up.
+ * The retry is bounded at exactly one; the returned texts are the
+ * final attempt's, kept for the caller's failure log.
+ */
+export async function draftFanoutProposal(
+  draft: (prompt: string) => Promise<string>,
+  message: string,
+  actors: readonly string[],
+): Promise<FanoutProposalDraft> {
+  const attempt = async (): Promise<FanoutProposalDraft> => {
+    const firstText = await draft(fanoutProposalPrompt(message, actors))
+    const first = parseFanoutProposal(firstText)
+    if (first) return { subtasks: first, firstText, repairText: "" }
+    const repairText = await draft(fanoutProposalRepairPrompt(message, actors))
+    return { subtasks: parseFanoutProposal(repairText), firstText, repairText }
+  }
+  const drafted = await attempt()
+  return drafted.subtasks ? drafted : attempt()
+}
+
 /**
  * Candidate JSON texts in the reply, most-instructed first: every
  * fenced block, then every balanced object that mentions subtasks,

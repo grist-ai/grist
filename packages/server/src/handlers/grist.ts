@@ -19,10 +19,9 @@ import {
   createGraphifyProvider,
   createMemoryStore,
   DEFAULT_GATEWAY_URL,
+  draftFanoutProposal,
   executeActorRun,
   executeFanoutRun,
-  fanoutProposalPrompt,
-  fanoutProposalRepairPrompt,
   listAttested,
   listAvailableActors,
   loadActorPolicy,
@@ -30,7 +29,6 @@ import {
   loadInviteConfig,
   memoryForConversation,
   meteredSpendFromOutcomes,
-  parseFanoutProposal,
   postedStream,
   saveActorPolicy,
   summarizeGraph,
@@ -348,35 +346,48 @@ export const GristHandler = HttpApiBuilder.group(Api, "server.grist", (handlers)
                     () => new InvalidRequestError({ message: "Could not create a session to draft the split" }),
                   ),
                 )).id
-          const draft = (prompt: string) =>
-            sessionService.generate({ sessionID, prompt }).pipe(
-              Effect.mapError(
-                (error) =>
-                  new InvalidRequestError({
+          // The drafting step lives with the prompts and the parser
+          // in the logic package (ask, one repair pass, one retry of
+          // the whole step); generations bridge through the request's
+          // own context like the fan-out engine's host hooks do.
+          const run = Effect.runPromiseWith(yield* Effect.context())
+          const drafted = yield* Effect.tryPromise({
+            try: () =>
+              draftFanoutProposal(
+                (prompt) =>
+                  run(
+                    sessionService.generate({ sessionID, prompt }).pipe(
+                      Effect.mapError(
+                        (error) =>
+                          new InvalidRequestError({
+                            message: `The drafting session failed: ${error instanceof Error ? error.message : "unknown error"}`,
+                          }),
+                      ),
+                    ),
+                  ),
+                ctx.payload.message,
+                available,
+              ),
+            catch: (error) =>
+              error instanceof InvalidRequestError
+                ? error
+                : new InvalidRequestError({
                     message: `The drafting session failed: ${error instanceof Error ? error.message : "unknown error"}`,
                   }),
-              ),
-            )
-          // One repair pass: a drafting reply the parser cannot read
-          // is re-asked with the format stated harder before the
-          // propose fails (seen live 2026-12-02, cheapest rung).
-          const firstText = yield* draft(fanoutProposalPrompt(ctx.payload.message, available))
-          const first = parseFanoutProposal(firstText)
-          const repairText = first ? "" : yield* draft(fanoutProposalRepairPrompt(ctx.payload.message, available))
-          const subtasks = first ?? parseFanoutProposal(repairText)
-          if (!subtasks) {
+          })
+          if (!drafted.subtasks) {
             // Keep the raw replies in the server log: without them
             // this failure is a black box (three unparseable drafts
             // in a row on a real Mac, none reproducible on the VM).
             console.error(
               "[fanout-propose] unparseable drafting replies:",
-              JSON.stringify({ first: firstText.slice(0, 1000), repair: repairText.slice(0, 1000) }),
+              JSON.stringify({ first: drafted.firstText.slice(0, 1000), repair: drafted.repairText.slice(0, 1000) }),
             )
             return yield* new InvalidRequestError({
               message: "The drafting session did not return a usable split — try again, or rephrase the task",
             })
           }
-          return { conversationID: conversation.id, sessionID, subtasks }
+          return { conversationID: conversation.id, sessionID, subtasks: drafted.subtasks }
         }),
       )
       .handle("grist.fanout.run", (ctx) =>
