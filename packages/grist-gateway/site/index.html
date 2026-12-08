@@ -1346,7 +1346,7 @@ grist run --format json --auto -s "$SESSION_ID" "Continue: …" &lt; /dev/null</
           <h2>Team memory</h2>
           <p class="muted">
             Verified lessons your team's harnesses captured and now share.
-            Only distilled, verified entries sync — never transcripts or raw
+            Only distilled, verified entries sync, never transcripts or raw
             output. Anything the team would not put in a shared wiki does
             not belong here.
           </p>
@@ -1406,11 +1406,11 @@ grist run --format json --auto -s "$SESSION_ID" "Continue: …" &lt; /dev/null</
           <h2>Container access</h2>
           <p class="muted">
             By default every member can read and publish in every
-            container — membership is the access control. An access
+            container, and membership is the access control. An access
             list narrows that for one container: read can pull and
             browse, write can also publish, admin can also remove
             objects and edit the list. Memory capture is never
-            narrowed — a member's verified lessons always land; only
+            narrowed: a member's verified lessons always land; only
             reading them back follows the list. The team owner is
             always an admin, list or no list.
           </p>
@@ -1448,7 +1448,7 @@ grist run --format json --auto -s "$SESSION_ID" "Continue: …" &lt; /dev/null</
             One trail across every actor: native runs and external
             actors alike, with the grade Grist gave each outcome and
             the cost or usage the run itself reported. Costs are
-            recorded numbers only — a run whose actor reported no
+            recorded numbers only. A run whose actor reported no
             cost shows its usage, never an estimate. Graded rows are
             verified or failed outcomes captured into team memory;
             unattended listener and workflow runs show their state
@@ -1491,7 +1491,7 @@ grist run --format json --auto -s "$SESSION_ID" "Continue: …" &lt; /dev/null</
           <h3>Call audit</h3>
           <p class="muted">
             Every call at the endpoint, with argument hashes and
-            redacted summaries only — never raw arguments.
+            redacted summaries only, never raw arguments.
           </p>
           <section class="admin-list" id="team-mcp-audit"></section>
           <span class="muted" id="team-mcp-msg" role="status"></span>
@@ -1533,7 +1533,7 @@ grist run --format json --auto -s "$SESSION_ID" "Continue: …" &lt; /dev/null</
       <p class="lede" id="admin-token-row">Admin API token
         <input id="admin-token" type="password" placeholder="grist_admin_…" autocomplete="off" />
       </p>
-      <p class="lede">Account codes with preset spend caps, for testers or special cases. Most users just sign in — their account is created automatically.</p>
+      <p class="lede">Account codes with preset spend caps, for testers or special cases. Most users just sign in; their account is created automatically.</p>
       <p class="remain" id="admin-spent">—</p>
       <p class="muted" id="admin-cap-line"></p>
       <form id="mint-form" class="mint">
