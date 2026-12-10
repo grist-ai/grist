@@ -4,7 +4,7 @@
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1">
 <title>Quickstart — Grist docs</title>
-<meta name="description" content="Install Grist, sign in, and run your first task in about five minutes: npm install, account sign-in, and your first graded run.">
+<meta name="description" content="Get Grist running in about five minutes: download Rune and sign in with Google, or install the CLI and drive the agent CLIs you already have.">
 <link rel="canonical" href="https://gristcode.tech/docs/quickstart">
 <link rel="icon" href="/favicon.svg" type="image/svg+xml">
 <link rel="apple-touch-icon" href="/apple-touch-icon.png">
@@ -63,16 +63,21 @@
   <main class="prose">
 <p class="kicker">[ docs &middot; guides ]</p>
 <h1>Quickstart</h1>
-<p class="lede">Install Grist, sign in, attach your own provider key, and run your first task &mdash; five minutes, most of it waiting on npm.</p>
-<h2>Install</h2>
+<p class="lede">Two ways in, one harness: download Rune and sign in with Google, or install the CLI and point it at the agent CLIs you already have. Either way, your first graded run is about five minutes away.</p>
+<h2>Start on the desktop</h2>
+<p>Download <a href="/releases/Grist-0.1.0.dmg">Rune for macOS</a>, open it, and choose <strong>Sign in with Google</strong>. Your account is created on the spot, no invite needed. Rune drives the coding agent CLIs installed on your machine, on the subscriptions you already pay for, and adds verified memory, graded outcomes, and fan-out around them. The <a href="/docs/desktop">desktop guide</a> covers the app itself.</p>
+<h2>Or install the CLI</h2>
 <pre><code>npm install -g grist-ai</code></pre>
-<p>That puts the <code>grist</code> CLI on your path. Prefer a GUI? The same harness ships as a desktop app &mdash; download the <a href="/download/grist-desktop-mac-arm64.dmg">Mac desktop build</a> and sign in there instead. Everything below works the same either way.</p>
-<h2>Sign in</h2>
+<p>That puts the <code>grist</code> CLI on your path. Sign in:</p>
 <pre><code>grist auth login</code></pre>
-<p>Pick <strong>Grist</strong> and sign in &mdash; your account is created on the spot, no invite needed. Prefer a key? Paste a Grist API key (it starts with <code>grist_sk_</code>) at the same prompt, or create and paste one from the dashboard later.</p>
-<h2>Bring a provider key</h2>
-<p>Grist never sells inference. Routing and the harness are Grist; the model calls ride <em>your</em> provider key, billed to your provider account at zero markup. Attach a key from OpenRouter, Vercel AI Gateway, or any OpenAI-compatible endpoint &mdash; either during <code>grist auth login</code> or later in the dashboard under provider settings.</p>
-<div class="callout"><p>No provider key yet? The dashboard can issue a <code>grist_sk_</code> key against your Grist account instead. Your own provider key is the better default: your spend, your limits, your data relationship.</p></div>
+<p>Pick <strong>Grist</strong> and sign in; your account is created on the spot, no invite needed. Working headless? Paste a Grist API key (it starts with <code>grist_sk_</code>) at the same prompt instead, or supply one through the <code>GRIST_API_KEY</code> environment variable.</p>
+<h2>Drive the agents you already have</h2>
+<p>Grist is a layer under the agent CLIs you already use. See which ones it can find on this machine:</p>
+<pre><code>grist actors detect</code></pre>
+<p>Each actor runs with its own login, on your existing subscription, exactly as it would without Grist. Run one by name, with <code>grist run --actor &lt;name&gt;</code>, or leave the choice to the gate on a plain run. Either way, Grist grades the outcome itself. See <a href="/docs/actors">Actors</a> for registration, handoffs, and team actor policy.</p>
+<h2>No agent subscription? The gateway fallback</h2>
+<p>If you have no agent CLI of your own, Grist can run models itself through the hosted gateway. Attach a provider key from OpenRouter, Vercel AI Gateway, or any OpenAI-compatible endpoint, in the dashboard under provider settings or during <code>grist auth login</code>. The <a href="/docs/gate">Jev gate</a> then routes each native run to the cheapest capable <a href="/docs/ladder">rung</a>, billed to your provider account at zero markup, under a hard spend cap. Attach no key and native runs ride the gateway's own key against your account cap instead.</p>
+<div class="callout"><p>For native runs, your own provider key is the recommended setup: your spend, your limits, your data relationship. Teams attach theirs for policy, caps, and audit; see <a href="/docs/enterprise">Enterprise</a> and <a href="/docs/gateway">Gateway &amp; keys</a>.</p></div>
 <h2>Run your first task</h2>
 <p>Move into any git repository and start the interactive session:</p>
 <pre><code>cd your-repo
@@ -84,14 +89,14 @@ grist</code></pre>
 <p><code>grist doctor</code> is the no-spend health check: it verifies your sign-in, gateway reachability, and which mode the routing gate is in, without buying any inference. If something is wrong, it says what &mdash; run it before anything else.</p>
 <h2>What happens on a run</h2>
 <ul>
-  <li><strong>The <a href="/docs/gate">gate</a> routes.</strong> Your task is scored once, up front, and sent to the cheapest rung of <a href="/docs/ladder">the ladder</a> that can handle it.</li>
-  <li><strong>Specialists work.</strong> The run executes in your working tree &mdash; exploring, editing, and verifying with tools, delegating pieces to specialist subagents when that pays.</li>
-  <li><strong>You get a diff and a number.</strong> Every run ends in a reviewable diff plus a cost summary, so you always know what changed and what it cost.</li>
+  <li><strong>Memory briefs the run.</strong> Verified outcomes from earlier sessions are recalled up front, with the <a href="/docs/codemap">code map</a>, so the run starts briefed, not blank.</li>
+  <li><strong>The work runs.</strong> Your actor, or the gate's pick, executes in your working tree, exploring, editing, and verifying with tools, delegating pieces to specialist subagents or fanning out when that pays. A native run is scored once, up front, and sent to the cheapest rung of <a href="/docs/ladder">the ladder</a> that can handle it.</li>
+  <li><strong>The outcome is graded.</strong> Grist re-runs your repo's own checks and records the run as verified, attested, or failed. Verified outcomes enter <a href="/docs/memory">verified memory</a>; failed approaches are recorded at full strength, so no actor retries them.</li>
 </ul>
-<p>Your source never leaves the machine. Tools run locally; only the prompt goes out, and your provider key pays for the answer.</p>
+<p>Your source never leaves the machine. Tools run locally; on a native run, only the prompt goes out through the gateway.</p>
 <h2>Next steps</h2>
 <div class="cards">
-  <div class="card"><a href="/docs/concepts"><h3>Concepts</h3><p>The gate, the ladder, memory, and the code map &mdash; how Grist thinks, in one pass.</p></a></div>
+  <div class="card"><a href="/docs/concepts"><h3>Concepts</h3><p>Actors, verified memory, grading, and the code map: how Grist thinks, in one pass.</p></a></div>
   <div class="card"><a href="/docs/cli"><h3>CLI reference</h3><p>Every command, plus the <code>grist run</code> flags worth knowing.</p></a></div>
   <div class="card"><a href="/docs/desktop"><h3>The desktop</h3><p>Threads, worktrees, review, and automations in the app.</p></a></div>
 </div>
