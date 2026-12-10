@@ -1896,7 +1896,19 @@ describe("muse connector", () => {
     expect(response.status).toBe(200)
     expect(response.headers.get("Content-Type")).toContain("text/plain")
     const text = await response.text()
-    expect(text).toContain("https://grist.lol")
+    expect(text).toContain("# Grist")
+    expect(text).toContain("verified memory")
+    expect(text).toContain("Rune")
+    expect(text).toContain("https://gristcode.tech/llms-connector.txt")
+  })
+
+  test("/llms-connector.txt serves the connector guide", async () => {
+    const { gateway } = await connectorTestGateway()
+    const response = await gateway.fetch(new Request("http://gateway.test/llms-connector.txt"))
+    expect(response.status).toBe(200)
+    expect(response.headers.get("Content-Type")).toContain("text/plain")
+    const text = await response.text()
+    expect(text).toContain("https://gristcode.tech")
     expect(text).toContain("grist_mcn_")
   })
 
