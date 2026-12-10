@@ -63,7 +63,7 @@
   <main class="prose">
 <p class="kicker">[ docs &middot; guides ]</p>
 <h1>Gateway, accounts &amp; keys</h1>
-<p class="lede">The gateway at grist.lol is the only hosted piece of Grist. It holds accounts, API keys, routing, and spend caps &mdash; and nothing else. Your code is executed on your machine, never in the cloud.</p>
+<p class="lede">The gateway at gristcode.tech is Grist's hosted control plane. It holds accounts, API keys, spend caps, and the ladder for native runs, and it serves team memory and skills to the agents that ask. It is the fallback path for users with no agent subscription, and the enterprise path for teams that need policy, caps, and audit. Your code is executed on your machine, never in the cloud.</p>
 <h2>Accounts</h2>
 <p>Anyone can create an account: name and email, or sign in with Google. The account is ready on the spot &mdash; no invite, no waitlist. One account can hold several API keys, so a laptop, a desktop, and a CI box never have to share a credential.</p>
 <h2>API keys</h2>
@@ -86,7 +86,7 @@
     
 <h2>Attach a key over the API</h2>
 <p>The dashboard flow has an API equivalent. Attach your provider key with your Grist key:</p>
-<pre><code>curl -s -X POST https://grist.lol/v1/provider \
+<pre><code>curl -s -X POST https://gristcode.tech/v1/provider \
   -H "X-Grist-Api-Key: grist_sk_..." \
   -H "Content-Type: application/json" \
   -d '{"provider": "openrouter", "api_key": "sk-or-..."}'</code></pre>

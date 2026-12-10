@@ -63,7 +63,7 @@
   <main class="prose">
 <p class="kicker">[ docs &middot; concepts ]</p>
 <h1>The Jev gate</h1>
-<p class="lede">The Jev gate is Grist's confidence gate. Before any model is called, it reads the task once and decides two things: which rung of the ladder should do the work, and how much effort the task deserves.</p>
+<p class="lede">The Jev gate is Grist's confidence gate. For a native run, it reads the task once, before any model is called, and decides two things: which rung of the ladder should do the work, and how much effort the task deserves. When the run goes to one of your own agents instead, the gate's actor pass makes that pick (see <a href="/docs/actors">Actors</a>).</p>
 <h2>Why a gate</h2>
 <p>Most agent tools run every task on one model &mdash; usually the most expensive one, because that's the safe default. But most coding tasks are routine: a rename, a test fix, a small feature in a familiar file. Paying frontier prices for routine work is waste; paying discount prices for genuinely hard work is failure. The gate exists to tell the difference <em>before</em> the money is spent.</p>
 <figure class="diagram">

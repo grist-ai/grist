@@ -63,7 +63,7 @@
   <main class="prose">
 <p class="kicker">[ docs &middot; concepts ]</p>
 <h1>The concepts</h1>
-<p class="lede">A plain agent CLI does two things: it calls a model, and it forgets. Grist is the harness around the model that fixes both &mdash; it prices every task before spending, and it keeps what was proven so the next task starts ahead.</p>
+<p class="lede">A plain agent CLI does two things: it calls a model, and it forgets. Grist is the harness around the agents you already use that fixes both: it keeps what was proven so the next task starts ahead, and it grades every run. When a run is native, it also prices the task before spending.</p>
 <figure class="diagram">
   <svg viewBox="0 0 760 190" role="img" aria-label="The Grist loop: a prompt is routed by the gate to a rung, specialists produce a verified outcome, the outcome enters memory, and the next prompt starts briefed">
     <defs><marker id="arr" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="7" markerHeight="7" orient="auto-start-reverse"><path d="M0 0L10 5L0 10z" fill="#c7431a"/></marker></defs>
@@ -89,7 +89,8 @@
   <tr><td><a href="/docs/memory">Verified memory</a></td><td>Outcomes that were proven &mdash; tests passed, you approved, you corrected &mdash; are kept and recalled next session.</td></tr>
   <tr><td><a href="/docs/dreaming">Dreaming &amp; calibration</a></td><td>The across-session learning loop: memory is curated mechanically, and gate thresholds adjust from measured outcomes.</td></tr>
   <tr><td><a href="/docs/codemap">The code map</a></td><td>A graph of the repository &mdash; files, symbols, routes &mdash; that briefs the agent on structure before it reads a line.</td></tr>
-  <tr><td><a href="/docs/gateway">The gateway</a></td><td>Accounts, API keys, hard spend caps, and BYOK routing. The only hosted piece; execution stays local.</td></tr>
+  <tr><td><a href="/docs/actors">Actors</a></td><td>The agent CLIs you already pay for, driven in the same conversations, with every outcome graded by Grist itself.</td></tr>
+  <tr><td><a href="/docs/gateway">The gateway</a></td><td>Accounts, API keys, hard spend caps, and BYOK routing for native runs. The only hosted piece; execution stays local.</td></tr>
 </table></div>
 <h2>Two layers of efficiency</h2>
 <p><strong>SoL-Pi is the efficiency layer inside a run</strong> &mdash; it makes a single session cheaper per unit of progress. <strong>Memory, the code map, and Dreaming are the experience layer across runs</strong> &mdash; they make the tenth session better than the first. The gate sits between them, pricing every task with everything the harness has learned so far.</p>
