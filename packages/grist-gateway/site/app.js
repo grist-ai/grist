@@ -68,9 +68,9 @@ const titles = {
 }
 
 const descriptions = {
-  "/": "Grist is a complete coding-agent harness: confidence-gated model routing, specialist subagents, and BYOK economics. Open to everyone.",
+  "/": "Grist is an open-source coding-agent harness: it drives the coding agents you already pay for and adds verified memory, graded outcomes, fan-out, and a native code map. Open to everyone.",
   "/login":
-    "Sign in to Grist or create an account — your API key and dashboard are ready on the spot. Bring your own provider key for inference.",
+    "Sign in to Grist or create an account: your dashboard is ready on the spot, and Rune runs the coding agents you already pay for.",
   "/dashboard":
     "Grist dashboard: your account, the Rune desktop app, your team, and your inbox at a glance. Rune runs the coding agents you already pay for and adds verified memory and graded outcomes.",
   "/dashboard/usage":
@@ -85,7 +85,7 @@ const descriptions = {
   "/docs":
     "Grist docs: install the CLI, sign in, start in a repo, and understand the gate, specialists, SoL-Pi, and spend.",
   "/docs/quickstart":
-    "Grist quickstart: install the CLI, sign in, attach your provider key, and run your first agent task.",
+    "Grist quickstart: download Rune or install the CLI, sign in, and run your first graded task with the agents you already have.",
   "/docs/skills":
     "Give an AI agent the Grist skill so it can install the CLI on its own VM and bill your account.",
   "/docs/release-notes":

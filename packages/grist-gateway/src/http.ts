@@ -4285,9 +4285,9 @@ function connectorOpenApi(): Record<string, unknown> {
       title: "Grist Connector API",
       version: "1.0.0",
       description:
-        "Confidence-gated coding-agent harness. Route tasks to the cheapest capable model, run OpenAI-compatible completions, and read spend — with BYOK economics and zero markup.",
+        "The Grist gateway path for third-party agents: route tasks to the cheapest capable rung, run OpenAI-compatible completions, and read spend. Inference bills to the account's own provider key with zero markup.",
     },
-    servers: [{ url: "https://grist.lol" }],
+    servers: [{ url: "https://gristcode.tech" }],
     security: [{ ApiKeyAuth: [] }, { BearerAuth: [] }],
     components: {
       securitySchemes: {
@@ -4583,13 +4583,17 @@ Grist is an open-source (PolyForm Noncommercial 1.0.0) coding-agent harness, pub
 /** Agent-readable guide for the connector surface. Served as text/plain at /llms-connector.txt. */
 const CONNECTOR_LLMS_TXT = `# Grist — connector guide for AI agents
 
-Grist is an open-source coding-agent harness. A confidence gate routes every
-task to the cheapest capable model rung, SoL-Pi mechanisms (action fusion,
-observation packing) cut token usage within every tier, doctrine guardrails
-are injected into every session, and a control plane adds escalation,
-permission, and verification hooks. Economics are BYOK: inference bills to
-the user's own provider key (OpenRouter, Vercel AI Gateway, or any
-OpenAI-compatible endpoint) with zero markup. Grist is never a subscription.
+Grist is an open-source coding-agent harness. Its desktop app, Rune, and
+its CLI drive the coding agent CLIs the user already pays for, on their
+own subscriptions (Claude Code, Codex, Cursor, OpenCode and others), and
+add the layer those agents lack: verified memory that stores only fixes
+proven by passing checks, a grade for every run (verified, attested, or
+failed), fan-out to parallel subagents, and a native code map. This
+connector reaches the hosted gateway path, where Grist runs models
+itself: a confidence gate routes each task to a rung (cheapest, medium,
+frontier, premium), inference bills to the account's own provider key
+(OpenRouter, Vercel AI Gateway, or any OpenAI-compatible endpoint) with
+zero markup, and a hard spend cap bounds every key.
 
 Base URL: https://gristcode.tech
 Machine-readable spec: https://gristcode.tech/openapi.json (OpenAPI 3.0.3)

@@ -483,7 +483,7 @@ describe("gateway HTTP", () => {
     const docs = await gateway.fetch(new Request("http://gateway.test/docs"))
     expect(docs.headers.get("Content-Type")).toContain("text/html")
     const docsHtml = await docs.text()
-    expect(docsHtml).toContain("grist auth login")
+    expect(docsHtml).toContain("run your first graded task")
     expect(docsHtml).toContain("npx skills add grist-ai/grist-skills")
     expect(docsHtml).toContain("id=\"agents\"")
 
@@ -1913,7 +1913,7 @@ describe("muse connector", () => {
     }
     expect(doc.openapi).toBe("3.0.3")
     expect(doc.info.title).toBe("Grist Connector API")
-    expect(doc.servers[0]?.url).toBe("https://grist.lol")
+    expect(doc.servers[0]?.url).toBe("https://gristcode.tech")
     for (const path of [
       "/v1/gate/route",
       "/v1/chat/completions",
