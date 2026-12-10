@@ -99,13 +99,13 @@
 <p>That is the whole method. Its weakness is that it runs on your discipline: the admission rule, the recall and the pruning are habits, and habits lapse under deadline pressure. Which is why harnesses automate it.</p>
 <h2>How Grist implements it</h2>
 <p>Grist&rsquo;s <a href="/docs/memory">verified memory</a> is this method with the discipline enforced by the harness instead of by you. A lesson is admitted only against an outcome kind:</p>
-<table>
+<div class="table-wrap"><table>
   <tr><th>Outcome</th><th>Meaning</th></tr>
   <tr><td><code>tests_passed</code></td><td>The change was verified by the project&rsquo;s own checks.</td></tr>
   <tr><td><code>user_approved</code></td><td>You reviewed the work and approved it.</td></tr>
   <tr><td><code>user_corrected</code></td><td>You fixed the agent&rsquo;s work; the correction itself is the lesson, weighted heavily.</td></tr>
   <tr><td><code>check_failed</code></td><td>A cautionary record: this approach failed its check, so the next run does not repeat it.</td></tr>
-</table>
+</table></div>
 <p>Recall is automatic and scoped: each session is briefed from its project&rsquo;s memory before it starts, and failures are mined from run records automatically, so a failed approach is on file even if nobody wrote it down. Records decay unless re-verified, and a curation pass (<a href="/docs/dreaming">Dreaming</a>) merges duplicates, archives the stale and retires lessons that newer verified successes have disproven. When Grist drives an external agent such as Claude Code or Codex as an <a href="/docs/actors">actor</a>, the grading is stricter still: Grist re-runs the repo&rsquo;s checks itself, and an outcome the agent merely reported is stored as attested, in a separate store, never served as verified memory. By default the memory is a plain JSON file in the project (<code>.grist/memory.json</code>) that you can read, diff, delete, or browse in the desktop app, and teams can share one store so a lesson proven by one person&rsquo;s agent briefs everyone&rsquo;s.</p>
 <div class="callout"><p>Memory never updates model weights. It is retrieval plus feedback, which is exactly why you can inspect it, correct it, and delete it. If you take one idea from this guide, take the admission rule: never let an agent store a lesson it has not proven.</p></div>
 <h2>Frequently asked questions</h2>

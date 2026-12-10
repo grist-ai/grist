@@ -92,12 +92,12 @@
   <li><strong>It prices before it spends.</strong> The decision happens once, up front &mdash; not discovered on the invoice.</li>
 </ul>
 <h2>A worked example</h2>
-<table>
+<div class="table-wrap"><table>
   <tr><th>Task</th><th>Route</th><th>Why</th></tr>
   <tr><td>&ldquo;Rename <code>getUser</code> to <code>fetchUser</code> everywhere.&rdquo;</td><td>cheapest</td><td>Mechanical, verifiable, no ambiguity.</td></tr>
   <tr><td>&ldquo;Add pagination to the orders endpoint, matching the users one.&rdquo;</td><td>medium</td><td>A real feature with a local pattern to follow.</td></tr>
   <tr><td>&ldquo;The checkout flow intermittently double-charges. Find it.&rdquo;</td><td>frontier</td><td>Diagnosis across subsystems, high stakes, unclear scope.</td></tr>
-</table>
+</table></div>
 <h2>Calibration</h2>
 <p>The gate's thresholds aren't hand-tuned folklore. Grist joins routing decisions to verified outcomes and proposes bounded adjustments, applied as configuration &mdash; the learning loop described in <a href="/docs/dreaming">Dreaming &amp; calibration</a>. And your dashboard can override any rung's model at any time; the gate chooses among <em>your</em> ladder, not ours.</p>
     <nav class="pager"><a href="/docs/concepts">&larr; Concepts overview</a><a href="/docs/ladder">The ladder &rarr;</a></nav>

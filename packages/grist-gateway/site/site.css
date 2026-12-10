@@ -598,6 +598,8 @@ footer { border-top: 1px solid var(--line); padding: 48px 0 56px; }
 }
 .callout p { margin: 0; color: var(--ink); font-size: 15px; }
 .prose table { border-collapse: collapse; width: 100%; margin: 0 0 20px; font-size: 15px; }
+.table-wrap { overflow-x: auto; margin: 0 0 20px; }
+.table-wrap table { margin: 0; min-width: 560px; }
 .prose th, .prose td { border: 1px solid var(--line); padding: 9px 12px; text-align: left; }
 .prose th { background: var(--card); font-weight: 620; color: var(--ink); }
 .pager { display: flex; justify-content: space-between; gap: 16px; margin-top: 56px; border-top: 1px solid var(--line); padding-top: 22px; }
@@ -651,7 +653,7 @@ footer { border-top: 1px solid var(--line); padding: 48px 0 56px; }
   .diagram svg { min-width: 540px; }
   /* Wide tables and long code tokens wrap instead of forcing page width. */
   .prose table { font-size: 14px; }
-  .prose th, .prose td { padding: 8px 10px; overflow-wrap: anywhere; }
+  .prose th, .prose td { padding: 8px 10px; }
   .prose code { overflow-wrap: anywhere; }
   .prose pre code { overflow-wrap: normal; }
   .prose p, .prose li { overflow-wrap: break-word; }

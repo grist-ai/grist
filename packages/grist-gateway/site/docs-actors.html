@@ -98,12 +98,12 @@ adapter_capabilities: [code.edit]
 <p>Two postures are worth knowing. Grist serves the agent no filesystem or terminal of its own: the agent works with its own tools, in the directory it was started in. And because a Grist run is unattended, a permission request from the agent is answered as cancelled rather than left hanging; an agent that needs a human to approve its tool calls mid-run is not a fit for this driver.</p>
 <h2>Every outcome is graded by Grist</h2>
 <p>No actor grades its own homework. When an external run finishes, Grist compares the repo before and after, then re-runs the repo&rsquo;s own check (the same verify command native runs use) when there is a real change to judge:</p>
-<table>
+<div class="table-wrap"><table>
   <tr><th>Grade</th><th>Meaning</th></tr>
   <tr><td><strong>Verified</strong></td><td>Grist re-ran the checks and they passed over at least one changed file. The lesson enters verified memory with the actor&rsquo;s provenance.</td></tr>
   <tr><td><strong>Attested</strong></td><td>The agent reported success but Grist could not re-check it (no check available, or nothing changed). Kept in a separate store, shown to later actors under a heading that says it is unverified, and never served as verified memory.</td></tr>
   <tr><td><strong>Failed</strong></td><td>The post-run check failed. Recorded at full strength as a failed approach, even when the actor claimed success, so the next actor sees it and skips it.</td></tr>
-</table>
+</table></div>
 <p>There is no pre-run baseline: a check that fails after a run grades the run failed, and the record says the check failed after the run, not that the actor caused the breakage.</p>
 <h2>Handoff packets</h2>
 <p>When work moves between actors, including from Grist&rsquo;s native loop to an external one, the receiving actor gets a handoff packet assembled for that run: the goal, the decisions made so far, the artifacts, the code map snapshot with its commit, the recalled verified memory, and the failed approaches to avoid. Attested material rides along only under its own clearly labelled heading. The packet is stored with the run, so the transfer itself is auditable, and it is delivered through each driver&rsquo;s real instruction channel where one exists, never by overwriting the agent&rsquo;s own config files.</p>

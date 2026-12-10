@@ -100,7 +100,7 @@
   <li>You need to distinguish &ldquo;the agent said it worked&rdquo; from &ldquo;the checks passed&rdquo;, in writing, per run.</li>
 </ul>
 <h2>Side by side</h2>
-<table>
+<div class="table-wrap"><table>
   <tr><th></th><th>OpenCode</th><th>Grist</th></tr>
   <tr><td><strong>What it is</strong></td><td>An open-source coding agent</td><td>A harness built on OpenCode v2, plus a layer under other agents</td></tr>
   <tr><td><strong>Surfaces</strong></td><td>Terminal, desktop (macOS, Windows, Linux), web, phone steering</td><td>Rune desktop (macOS), CLI (macOS, Linux), MCP for other clients</td></tr>
@@ -108,7 +108,7 @@
   <tr><td><strong>Outcome grading</strong></td><td>Not a claimed feature on its site</td><td>Every run graded verified, attested or failed by re-running your checks</td></tr>
   <tr><td><strong>Other agents</strong></td><td>It is the agent; it connects to 200+ model providers</td><td>Drives Claude Code, Codex, Cursor, OpenCode and more as actors, and grades them all</td></tr>
   <tr><td><strong>Cost and license</strong></td><td>Free, MIT; optional model subscriptions (Go from $10/mo, Console per token)</td><td>Free for personal and noncommercial use, PolyForm Noncommercial; OpenCode portions remain MIT</td></tr>
-</table>
+</table></div>
 <h2>Frequently asked questions</h2>
 <div class="faq">
 <details><summary>Does Grist replace OpenCode?</summary><p>No. Grist is built on OpenCode v2: its native agent loop is OpenCode&rsquo;s own, shipped as an OpenCode plugin inside the <code>grist</code> binary. Installing Grist gives you OpenCode&rsquo;s agent with verified memory, grading, fan-out and team objects wrapped around it. Grist can also drive a separate OpenCode install as an <a href="/docs/actors">actor</a>, next to Claude Code, Codex and Cursor.</p></details>

@@ -80,7 +80,7 @@
   <figcaption>the loop: route &rarr; work &rarr; verify &rarr; remember &rarr; start briefed</figcaption>
 </figure>
 <h2>The pieces</h2>
-<table>
+<div class="table-wrap"><table>
   <tr><th>Concept</th><th>What it does</th></tr>
   <tr><td><a href="/docs/gate">The Jev gate</a></td><td>Scores each task once and picks the cheapest rung that can handle it, with an effort budget to match.</td></tr>
   <tr><td><a href="/docs/ladder">The ladder</a></td><td>Four cost-tiered rungs, each holding the best model in its band. Clients only ever see rung names.</td></tr>
@@ -90,7 +90,7 @@
   <tr><td><a href="/docs/dreaming">Dreaming &amp; calibration</a></td><td>The across-session learning loop: memory is curated mechanically, and gate thresholds adjust from measured outcomes.</td></tr>
   <tr><td><a href="/docs/codemap">The code map</a></td><td>A graph of the repository &mdash; files, symbols, routes &mdash; that briefs the agent on structure before it reads a line.</td></tr>
   <tr><td><a href="/docs/gateway">The gateway</a></td><td>Accounts, API keys, hard spend caps, and BYOK routing. The only hosted piece; execution stays local.</td></tr>
-</table>
+</table></div>
 <h2>Two layers of efficiency</h2>
 <p><strong>SoL-Pi is the efficiency layer inside a run</strong> &mdash; it makes a single session cheaper per unit of progress. <strong>Memory, the code map, and Dreaming are the experience layer across runs</strong> &mdash; they make the tenth session better than the first. The gate sits between them, pricing every task with everything the harness has learned so far.</p>
 <div class="callout"><p>The design rule underneath all of it: <strong>nothing enters memory unverified, nothing spends unpriced, and no source leaves your machine.</strong></p></div>

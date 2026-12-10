@@ -65,13 +65,13 @@
 <h1>The ladder &amp; rungs</h1>
 <p class="lede">The ladder is Grist's model lineup, organized the way the money works: four cost-tiered rungs, each holding the best model in its band. You work with rung names &mdash; never vendor model ids.</p>
 <h2>The rungs</h2>
-<table>
+<div class="table-wrap"><table>
   <tr><th>Rung</th><th>For</th><th>Character</th></tr>
   <tr><td><code>cheapest</code></td><td>Routine edits, renames, test fixes, formatting, small scripts</td><td>The default. Most tasks in a real codebase live here.</td></tr>
   <tr><td><code>medium</code></td><td>Everyday features, multi-file changes with a pattern to follow</td><td>The workhorse for substantive but well-understood work.</td></tr>
   <tr><td><code>frontier</code></td><td>Hard diagnosis, cross-subsystem design, subtle bugs</td><td>Exception, not habit &mdash; the gate escalates only on evidence.</td></tr>
   <tr><td><code>premium</code></td><td>The hardest, highest-stakes problems</td><td>The top band, reserved for when nothing else will do.</td></tr>
-</table>
+</table></div>
 <p>Each rung is a <em>cost band</em>, not a capability class: the model behind a rung is whichever model currently wins that band, and it can change without your workflow changing. That's the point of naming rungs instead of models &mdash; your prompts, scripts, and habits survive model turnover.</p>
 <h2>Who decides</h2>
 <p>The <a href="/docs/gate">Jev gate</a> decides, once per run, from the task itself. Subagent delegations re-gate under the parent's rung as a ceiling, so breaking work down never inflates its price.</p>

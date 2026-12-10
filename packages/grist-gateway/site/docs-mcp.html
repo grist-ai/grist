@@ -70,7 +70,7 @@ grist mcp serve --transport http --port 8931   # local endpoint, streamable HTTP
 claude mcp add grist-skills -- grist mcp serve # the wiring it prints for a local client</code></pre>
 <p>The local endpoint serves this machine&rsquo;s team sync state. The team endpoint (<code>POST /v1/mcp</code> on the gateway) serves the same surface from gateway state, for hosted agents and other machines. The local endpoint treats the machine&rsquo;s owner as the caller; the team endpoint has no anonymous caller at all. State is re-read per request on both.</p>
 <h2>What is served</h2>
-<table>
+<div class="table-wrap"><table>
   <tr><th>Surface</th><th>What the caller gets</th></tr>
   <tr><td>Skills (resources &amp; prompts)</td><td>The team&rsquo;s skills at the versions the caller&rsquo;s repo has pinned (branch label included), filtered by the caller&rsquo;s access. A skill the caller may not see is absent from the listing, not just unreadable.</td></tr>
   <tr><td><code>memory_recall</code></td><td>Verified memory only. Attested material is never served here, and failed checks are not lessons.</td></tr>
@@ -79,7 +79,7 @@ claude mcp add grist-skills -- grist mcp serve # the wiring it prints for a loca
   <tr><td><code>filesystem_read</code></td><td>Team filesystem objects, access-filtered the same way: concealed objects read as plain &ldquo;not found&rdquo;.</td></tr>
   <tr><td><code>outcome_propose</code></td><td>A proposal, not a write. Grist grades it through the same outcome machinery as an actor run (see <a href="/docs/actors">Actors</a>). No argument a caller can pass writes a verified lesson directly.</td></tr>
   <tr><td><code>inbox_park</code></td><td>Parks a cross-boundary action in the approvals inbox for a human decision. Anything outside the fixed boundary list (send, deploy, spend, write outside the environment) is refused as out of scope, and with no gateway configured the call fails closed: the action has not been taken.</td></tr>
-</table>
+</table></div>
 <h2>Run-scoped tokens</h2>
 <p>A standing account key is a person&rsquo;s credential. An agent run gets something narrower: a run-scoped token.</p>
 <pre><code>grist mcp token mint              # shown exactly once; only its hash is stored

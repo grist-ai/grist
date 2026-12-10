@@ -65,13 +65,13 @@
 <h1>Specialists</h1>
 <p class="lede">A Grist run doesn't do everything itself. It delegates to named specialist subagents &mdash; one to investigate, one to design, one to check the diff, one to run the tests &mdash; each working inside the rung the gate assigned.</p>
 <h2>The roster</h2>
-<table>
+<div class="table-wrap"><table>
   <tr><th>Specialist</th><th>Job</th></tr>
   <tr><td><code>explore</code></td><td>Read-only investigation: finds the relevant files, symbols, and history before anyone edits.</td></tr>
   <tr><td><code>plan</code></td><td>Designs the change: what moves, in what order, and what could break.</td></tr>
   <tr><td><code>review</code></td><td>Checks diffs against the intent &mdash; the second pair of eyes before anything lands.</td></tr>
   <tr><td><code>verify</code></td><td>Runs the project's checks and tests, and reports what actually passed.</td></tr>
-</table>
+</table></div>
 <figure class="diagram">
   <svg viewBox="0 0 760 190" role="img" aria-label="A parent run delegates to three specialists; a dashed ceiling line marks the parent's rung, which no delegation may exceed">
     <defs><marker id="arrS" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="7" markerHeight="7" orient="auto-start-reverse"><path d="M0 0L10 5L0 10z" fill="#c7431a"/></marker></defs>

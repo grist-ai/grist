@@ -82,13 +82,13 @@
   <figcaption>admission is the whole trick: proof in, everything else out</figcaption>
 </figure>
 <h2>The outcome kinds</h2>
-<table>
+<div class="table-wrap"><table>
   <tr><th>Outcome</th><th>Meaning</th></tr>
   <tr><td><code>tests_passed</code></td><td>The change was verified by the project's own checks.</td></tr>
   <tr><td><code>user_approved</code></td><td>You reviewed the work and approved it.</td></tr>
   <tr><td><code>user_corrected</code></td><td>You fixed the agent's work &mdash; the correction itself is the lesson, and it's weighted heavily.</td></tr>
   <tr><td><code>check_failed</code></td><td>A cautionary record: this approach failed its check, so the next run doesn't repeat it.</td></tr>
-</table>
+</table></div>
 <h2>How it behaves</h2>
 <ul>
   <li><strong>Failures are mined, not just logged.</strong> Repeated failure signatures and terminal check failures are distilled into cautionary memories automatically.</li>
