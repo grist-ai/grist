@@ -218,7 +218,7 @@ per task — the cost structure the gate exists to avoid.
 Full methodology, configs, and limitations: [`docs/benchmarks.md`](docs/benchmarks.md).
 Repro bundle: [`benchmarks/`](benchmarks/).
 
-## Quickstart (BYOK)
+## Quickstart
 
 ```bash
 npm install -g grist-ai
@@ -226,14 +226,28 @@ npm install -g grist-ai
 # Sign in (opens your browser; account is created on the spot):
 grist auth login --provider grist
 
-# …or headless: export GRIST_API_KEY (a grist_sk_… key from the dashboard),
-# or put the key + gateway URL in ~/.grist/config.json.
-export GRIST_API_KEY="grist_sk_…"
-export GRIST_GATEWAY_URL="https://grist.lol"  # default; override for self-hosted
-
 cd /path/to/your-repo
+
+# See which agent CLIs Grist can drive on this machine:
+grist actors detect
+
+# Run a task through one of them, on your own subscription:
+grist run --actor codex "Add a retry with backoff to the webhook sender, with tests." < /dev/null
+
+# Or a native Grist run (graded either way, with verified memory):
 grist run "Add a retry with backoff to the webhook sender, with tests." < /dev/null
 ```
+
+No agent subscription? Native runs go through the Grist gateway, and your
+sign-in covers them against your account's spend cap. For scripts, other
+agents, or a self-hosted gateway, authenticate with a key instead (or put
+the key and gateway URL in ~/.grist/config.json):
+
+```bash
+export GRIST_API_KEY=grist_sk_...  # a key from the dashboard
+export GRIST_GATEWAY_URL="https://gristcode.tech"  # default; override for self-hosted
+```
+
 
 Headless notes: there is no `--dir` flag — `cd` into the checkout first. Each
 stdout line with `--format json` is one event (`sessionID` on the first);
