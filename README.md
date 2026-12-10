@@ -4,8 +4,8 @@
 
 <p align="center">
   <strong>A complete coding-agent harness.</strong><br />
-  Confidence-gated model routing, doctrine-driven sessions, and BYOK economics —
-  frontier-tier output at metered cost.
+  Verified memory, graded outcomes, and fan-out for the coding agents you
+  already pay for, driven from Rune on the desktop or the CLI.
 </p>
 
 <p align="center">
@@ -26,15 +26,20 @@ control-plane hooks with zero user config.
 
 What makes it different is what's wrapped around that loop: a **verified
 memory** that stores only outcomes proven by your repo's own checks and
-recalls them in every later session; a **code map** that briefs the agent on
-your codebase; a **Jev confidence gate** that routes every task to the
-cheapest capable model rung; **doctrine** injected into session context;
-**escalate-only model switching** mid-run; **SoL-Pi** token cuts (packed tool
-output, fused edit+verify); and **BYOK economics**: inference bills to your
-provider account (OpenRouter, Vercel AI Gateway, or any OpenAI-compatible
-endpoint) with zero markup. Grist never holds your inference budget.
+recalls them in every later session, so failed approaches are never retried;
+a **grade for every run** (verified, attested, or failed, each recorded at
+full strength); **fan-out** to parallel subagents whose combined work is
+graded before it lands; and a **code map** that briefs the agent on your
+codebase. When Grist runs a model itself, a **Jev confidence gate** routes
+the task to the cheapest capable rung, **doctrine** is injected into session
+context, **escalate-only model switching** applies mid-run, and **SoL-Pi**
+cuts token waste (packed tool output, fused edit+verify). Those native runs
+bill to your own provider key with zero markup through the hosted gateway,
+which is also the fallback for users with no agent subscription and the
+enterprise path for teams that need policy, caps, and audit.
 
-Grist is also a layer under the coding agents you already use. Register
+Grist is also a layer under the coding agents you already use, and its
+desktop app **Rune** is where you drive them. Register
 Claude Code, Codex, OpenCode, Hermes, OpenClaw, Cursor, Grok Build, or
 Antigravity as an **actor**, or any agent that speaks the Agent Client
 Protocol (ACP) by command alone, and Grist

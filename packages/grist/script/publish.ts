@@ -18,7 +18,8 @@ process.chdir(dir)
 const PRODUCT_BIN = "grist"
 const PRODUCT_NPM = "grist-ai"
 const PRODUCT_PREFIX = "grist"
-const PRODUCT_DESCRIPTION = "Grist — confidence-gated coding agent"
+const PRODUCT_DESCRIPTION =
+  "Open-source coding-agent harness with verified memory. Rune drives the agent CLIs you already pay for and grades every run."
 const PRODUCT_REPO = "grist-ai/grist"
 
 const prepareOnly = Boolean(process.env.GRIST_PREPARE_ONLY)
@@ -161,9 +162,12 @@ npm install -g ${PRODUCT_NPM}
 ${PRODUCT_BIN}
 \`\`\`
 
-BYOK: export \`GRIST_API_KEY\` (a \`grist_sk_…\` key from the Grist dashboard) —
-inference bills to your own provider key. The Jev gate picks the cheapest
-capable rung per run; never pin one with \`-m\`.
+Grist drives the agent CLIs you already have (Claude Code, Codex, Cursor,
+OpenCode and more) on your own subscriptions, grades every outcome, and
+remembers only what your repo's checks proved. For runs on the hosted
+gateway instead, export \`GRIST_API_KEY\` (a \`grist_sk_…\` key from the
+Grist dashboard); gateway inference bills to your own provider key, and
+the Jev gate picks the cheapest capable rung per run.
 
 Repo: https://github.com/${PRODUCT_REPO}
 `)
