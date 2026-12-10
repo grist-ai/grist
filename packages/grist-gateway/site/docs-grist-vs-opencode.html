@@ -1,0 +1,131 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Grist vs OpenCode — Grist docs</title>
+<meta name="description" content="Grist vs OpenCode: OpenCode is the open-source coding agent; Grist is the harness built on OpenCode v2, adding verified memory, graded outcomes, fan-out and team objects, and driving OpenCode alongside Claude Code, Codex and Cursor.">
+<link rel="canonical" href="https://gristcode.tech/docs/grist-vs-opencode">
+<link rel="icon" href="/favicon.svg" type="image/svg+xml">
+<link rel="apple-touch-icon" href="/apple-touch-icon.png">
+<link rel="preconnect" href="https://fonts.googleapis.com">
+<link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
+<link href="https://fonts.googleapis.com/css2?family=Inter:wght@400;520;560;650;680&display=swap" rel="stylesheet">
+<link rel="stylesheet" href="/site.css">
+</head>
+<body>
+<header class="nav"><div class="wrap nav-in">
+<a class="mark" href="/" aria-label="Grist">
+        <svg class="wordmark" xmlns="http://www.w3.org/2000/svg" viewBox="0 0 156 42" fill="none" aria-hidden="true">
+          <g fill="currentColor">
+            <path d="M0 6H24V12H6V30H24V36H0V6ZM18 18H24V24H12V18H18Z" />
+            <path d="M36 6H54V12H42V18H54V24H48V18H42V36H36V6ZM48 24H54V36H48V24Z" />
+            <path d="M66 6H72V36H66V6Z" />
+            <path d="M84 6H108V12H90V18H108V36H84V30H102V24H84V6Z" />
+            <path d="M120 6H156V12H141V36H135V12H120V6Z" />
+          </g>
+        </svg>
+      </a>
+<nav class="nav-links">
+  <a href="/#concepts">Concepts</a>
+  <a href="/docs">Docs</a>
+  <a href="https://github.com/grist-ai/grist">GitHub</a><a class="star-chip" href="https://github.com/grist-ai/grist" aria-label="Star Grist on GitHub"><svg viewBox="0 0 16 16" aria-hidden="true"><path d="M8 1.5l2.05 4.15 4.58.67-3.31 3.23.78 4.56L8 12.02l-4.1 2.09.78-4.56L1.37 6.32l4.58-.67L8 1.5z"/></svg><span data-gh-stars>star</span></a>
+  <a class="btn ghost" href="/login">Sign in</a>
+  <a class="btn accent" href="/#get-started">Get started</a>
+</nav>
+</div></header>
+<div class="wrap docs-layout">
+    <aside class="docs-side">
+    <a href="/docs">Docs home</a>
+    <b>[ start ]</b>
+    <a href="/docs/quickstart">Quickstart</a>
+    <b>[ concepts ]</b>
+    <a href="/docs/concepts">Concepts overview</a>
+    <a href="/docs/gate">The Jev gate</a>
+    <a href="/docs/ladder">The ladder</a>
+    <a href="/docs/specialists">Specialists</a>
+    <a href="/docs/solpi">SoL-Pi</a>
+    <a href="/docs/memory">Verified memory</a>
+    <a href="/docs/dreaming">Dreaming & calibration</a>
+    <a href="/docs/codemap">Code map</a>
+    <a href="/docs/actors">Actors</a>
+    <b>[ guides ]</b>
+    <a href="/docs/gateway">Gateway & keys</a>
+    <a href="/docs/cli">CLI reference</a>
+    <a href="/docs/desktop">Desktop</a>
+    <a href="/docs/enterprise">Enterprise</a>
+    <a href="/docs/skills">Skills</a>
+    <a href="/docs/mcp">MCP gateway</a>
+    <b>[ compare ]</b>
+    <a href="/docs/t3-code-alternatives">T3 Code alternatives</a>
+    <a href="/docs/grist-vs-opencode" class="on">Grist vs OpenCode</a>
+    <a href="/docs/stop-repeating-mistakes">Stop repeating mistakes</a>
+    <b>[ more ]</b>
+    <a href="/docs/releases">Release notes</a>
+    <a href="/docs/faq">FAQ</a>
+    </aside>
+  <main class="prose">
+<p class="kicker">[ docs &middot; compare ]</p>
+<h1>Grist vs OpenCode</h1>
+<p class="lede">OpenCode is an open-source coding agent that runs in the terminal, on the desktop and on the web, connects to more than 200 model providers, and can run on subscriptions you already have. Grist is not a competing agent: it is a harness built on OpenCode v2, so its native loop is OpenCode&rsquo;s own agent, and it can also drive a standalone OpenCode install as one <a href="/docs/actors">actor</a> among several. What Grist adds around the loop is verified memory, a grade for every run, fan-out to parallel subagents whose combined work is checked before it lands, and team objects that share memory, skills and policy across a team.</p>
+<h2>What OpenCode is</h2>
+<p><a href="https://opencode.ai">OpenCode</a> calls itself &ldquo;the open source coding agent.&rdquo; It is available as a terminal interface, a desktop app for macOS, Windows and Linux, and a web app, with mobile steering of sessions from your phone. It is MIT licensed and free, ships with a set of free models that need no account, and connects to more than 200 providers: you can bring an API key, or sign in with a subscription such as ChatGPT Plus or Pro, GitHub Copilot, your Claude plan, or a Google AI Ultra plan. OpenCode also sells optional model access of its own, a curated subscription (OpenCode Go, from $10/mo) and pay-per-token Console models, but the agent itself costs nothing. It ships two built-in agents, build (full access) and plan (read-only), plus subagents you can invoke by name. Sessions can be continued, forked, exported and imported, long sessions are compacted in place, and standing instructions live in files such as AGENTS.md and in skills you author. One thing its site does not claim: any memory of verified outcomes carried from one session to the next. Persistence in OpenCode is session resumption and your instruction files.</p>
+<h2>What Grist is</h2>
+<p>Grist is a coding-agent harness. The agent loop is upstream OpenCode v2: Grist ships as a first-class OpenCode plugin baked into the <code>grist</code> binary, so every session loads the harness with zero configuration, and upstream releases merge in as plain tree overlays rather than a fork diff. Around that loop, Grist wraps the parts OpenCode leaves to you:</p>
+<ul>
+  <li><strong><a href="/docs/memory">Verified memory</a>.</strong> Only outcomes proven by your repo&rsquo;s own checks are stored and recalled in later sessions. Failed approaches are recorded at full strength so they are never retried.</li>
+  <li><strong>A grade for every run.</strong> Verified, attested or failed, decided by Grist re-running your checks, never by the agent&rsquo;s own report. See <a href="/docs/actors">actors</a> for how external runs are graded.</li>
+  <li><strong>Fan-out.</strong> One task can split across parallel subagents; the combined work is graded before it lands.</li>
+  <li><strong>A <a href="/docs/codemap">code map</a></strong> of your repo that briefs every run, instead of the agent re-deriving the codebase each session.</li>
+  <li><strong>Actors.</strong> Grist drives other agent CLIs, Claude Code, Codex, Cursor, OpenCode itself, Grok Build, Antigravity, Hermes, OpenClaw, and any agent that speaks the Agent Client Protocol, in the same conversations, under the same grading.</li>
+  <li><strong>Team objects.</strong> Memory, skills and actor policy are versioned, shared team property in the team filesystem, with an audit trail.</li>
+</ul>
+<p>Grist is driven from the CLI or from <a href="/docs/desktop">Rune</a>, its desktop app (macOS today). It is free for personal and noncommercial use under the PolyForm Noncommercial license; the OpenCode portions remain MIT.</p>
+<h2>How they fit together</h2>
+<p>There are two ways the two compose, and they are not exclusive. First, Grist&rsquo;s native runs are OpenCode runs: install Grist and you get OpenCode&rsquo;s full CLI surface and agent behavior, with the gate, memory and grading loaded into every session. Second, a standalone OpenCode install can register with Grist as an actor, alongside Claude Code or Codex, and be handed tasks through handoff packets that carry the goal, the code map, the recalled memory and the failed approaches to avoid. Its outcomes are graded by Grist like any other actor&rsquo;s. In both arrangements, the agent is OpenCode&rsquo;s; the memory, the grading and the audit trail are Grist&rsquo;s.</p>
+<h2>When OpenCode alone is enough</h2>
+<ul>
+  <li>You work with one agent, in the terminal or OpenCode&rsquo;s desktop app, and its workflow already fits you.</li>
+  <li>Your sessions are largely self-contained: when a task ends, there is little worth carrying into the next one.</li>
+  <li>You are comfortable being the memory yourself, curating AGENTS.md and instruction files by hand.</li>
+  <li>You do not need a verification record: nobody, including future you, has to audit what an agent proved versus what it merely claimed.</li>
+  <li>You want a Windows or Linux desktop app today; OpenCode ships one, and Grist&rsquo;s Rune is macOS only for now.</li>
+</ul>
+<h2>When Grist earns its place</h2>
+<ul>
+  <li>Your agents repeat failed approaches across sessions, because nothing verified carries over. That failure mode is exactly what <a href="/docs/memory">verified memory</a> closes.</li>
+  <li>You run several different agents and want one memory, one grading standard and one audit trail across all of them, instead of per-tool histories.</li>
+  <li>You fan work out to parallel subagents and want the combined result checked against your repo&rsquo;s tests before it lands, with a grade on record.</li>
+  <li>A team shares the agents: the lessons one person&rsquo;s agent proves should brief everyone&rsquo;s, and actor policy should be set once, centrally.</li>
+  <li>You need to distinguish &ldquo;the agent said it worked&rdquo; from &ldquo;the checks passed&rdquo;, in writing, per run.</li>
+</ul>
+<h2>Side by side</h2>
+<table>
+  <tr><th></th><th>OpenCode</th><th>Grist</th></tr>
+  <tr><td><strong>What it is</strong></td><td>An open-source coding agent</td><td>A harness built on OpenCode v2, plus a layer under other agents</td></tr>
+  <tr><td><strong>Surfaces</strong></td><td>Terminal, desktop (macOS, Windows, Linux), web, phone steering</td><td>Rune desktop (macOS), CLI (macOS, Linux), MCP for other clients</td></tr>
+  <tr><td><strong>Memory across sessions</strong></td><td>Session continuation, forking and compaction; standing instruction files you curate</td><td>Verified memory: proven outcomes stored, recalled per project, shared by a team</td></tr>
+  <tr><td><strong>Outcome grading</strong></td><td>Not a claimed feature on its site</td><td>Every run graded verified, attested or failed by re-running your checks</td></tr>
+  <tr><td><strong>Other agents</strong></td><td>It is the agent; it connects to 200+ model providers</td><td>Drives Claude Code, Codex, Cursor, OpenCode and more as actors, and grades them all</td></tr>
+  <tr><td><strong>Cost and license</strong></td><td>Free, MIT; optional model subscriptions (Go from $10/mo, Console per token)</td><td>Free for personal and noncommercial use, PolyForm Noncommercial; OpenCode portions remain MIT</td></tr>
+</table>
+<h2>Frequently asked questions</h2>
+<div class="faq">
+<details><summary>Does Grist replace OpenCode?</summary><p>No. Grist is built on OpenCode v2: its native agent loop is OpenCode&rsquo;s own, shipped as an OpenCode plugin inside the <code>grist</code> binary. Installing Grist gives you OpenCode&rsquo;s agent with verified memory, grading, fan-out and team objects wrapped around it. Grist can also drive a separate OpenCode install as an <a href="/docs/actors">actor</a>, next to Claude Code, Codex and Cursor.</p></details>
+<details><summary>Is Grist a fork of OpenCode?</summary><p>No. Grist ships as a first-class OpenCode plugin baked into its binary; the agent loop is the upstream codebase, and the only upstream edit is one additive registry function, so new OpenCode releases are absorbed as tree overlays instead of a carried fork diff. The harness (gate, memory, grading, control plane) is Grist&rsquo;s own code, loaded by the plugin.</p></details>
+<details><summary>Can Grist drive agents other than OpenCode?</summary><p>Yes. Claude Code, Codex, Cursor, Grok Build, Antigravity, Hermes and OpenClaw register as actors, and any agent that speaks the Agent Client Protocol (ACP) can register by command alone. Every actor&rsquo;s outcome is graded by Grist itself, and the memory is shared across actors, so switching agents does not reset what your setup has learned.</p></details>
+<details><summary>Does OpenCode remember what worked between sessions?</summary><p>OpenCode continues, forks, exports and imports sessions, and compacts long sessions so they can keep going; it also follows standing instructions in files like AGENTS.md and in skills. Its site claims no cross-session memory of verified outcomes: nothing grades a finished run and files the lesson for the next session. That layer is what Grist adds, and it works the same whether the run was OpenCode&rsquo;s native loop or an external actor.</p></details>
+<details><summary>Which should I install?</summary><p>If you want a capable open-source agent and nothing more, install OpenCode. If you want that same agent to stop repeating proven failures, to have every run graded, and to share what it learns with the other agents and teammates you use, install Grist: you keep OpenCode&rsquo;s loop and gain the harness. Start with the <a href="/docs/quickstart">quickstart</a>, or <a href="/releases/Grist-0.1.0.dmg">download Rune for macOS</a>.</p></details>
+</div>
+    <nav class="pager"><a href="/docs/t3-code-alternatives">&larr; T3 Code alternatives</a><a href="/docs/stop-repeating-mistakes">Stop repeating mistakes &rarr;</a></nav>
+  </main>
+</div>
+<footer><div class="wrap foot">
+  <nav><b>product</b><a href="/#concepts">Concepts</a><a href="/docs">Docs</a><a href="/download/grist-desktop-mac-arm64.dmg">Download for macOS</a><a href="https://github.com/grist-ai/grist">GitHub</a></nav>
+  <nav><b>docs</b><a href="/docs/quickstart">Quickstart</a><a href="/docs/gate">The Jev gate</a><a href="/docs/memory">Verified memory</a><a href="/docs/cli">CLI reference</a></nav>
+  <nav><b>legal</b><a href="/privacy">Privacy Policy</a><a href="/terms">Terms of Use</a><a href="/acceptable-use">Acceptable Use Policy</a><a href="/cookies">Cookie Policy</a></nav>
+  <p class="fine">Grist is free for personal and noncommercial use. Inference runs on your own provider key. Questions: <a href="mailto:admin@gristcode.tech">admin@gristcode.tech</a></p>
+</div></footer>
+<script src="/site.js" defer></script>
+</body>
+</html>

@@ -121,6 +121,24 @@
     <priority>0.6</priority>
   </url>
   <url>
+    <loc>https://gristcode.tech/docs/t3-code-alternatives</loc>
+    <lastmod>2026-12-09</lastmod>
+    <changefreq>weekly</changefreq>
+    <priority>0.8</priority>
+  </url>
+  <url>
+    <loc>https://gristcode.tech/docs/grist-vs-opencode</loc>
+    <lastmod>2026-12-09</lastmod>
+    <changefreq>weekly</changefreq>
+    <priority>0.8</priority>
+  </url>
+  <url>
+    <loc>https://gristcode.tech/docs/stop-repeating-mistakes</loc>
+    <lastmod>2026-12-09</lastmod>
+    <changefreq>weekly</changefreq>
+    <priority>0.8</priority>
+  </url>
+  <url>
     <loc>https://gristcode.tech/privacy</loc>
     <lastmod>2026-09-24</lastmod>
     <changefreq>yearly</changefreq>

@@ -555,6 +555,41 @@ describe("gateway HTTP", () => {
     expect(await favicon.text()).toContain("M0 0H16V4H4V16H16V20H0V0")
   })
 
+  test("serves the GEO comparison and guide pages", async () => {
+    const gateway = createGateway()
+
+    const alternatives = await gateway.fetch(new Request("http://gateway.test/docs/t3-code-alternatives"))
+    expect(alternatives.status).toBe(200)
+    expect(alternatives.headers.get("Content-Type")).toContain("text/html")
+    const alternativesHtml = await alternatives.text()
+    expect(alternativesHtml).toContain("<h1>T3 Code alternatives</h1>")
+    expect(alternativesHtml).toContain("What is the best T3 Code alternative?")
+    expect(alternativesHtml.toLowerCase()).not.toContain("deepseek")
+    expect(alternativesHtml).not.toContain("Necora")
+
+    const vs = await gateway.fetch(new Request("http://gateway.test/docs/grist-vs-opencode"))
+    expect(vs.status).toBe(200)
+    const vsHtml = await vs.text()
+    expect(vsHtml).toContain("<h1>Grist vs OpenCode</h1>")
+    expect(vsHtml).toContain("Does Grist replace OpenCode?")
+    expect(vsHtml.toLowerCase()).not.toContain("deepseek")
+    expect(vsHtml).not.toContain("Necora")
+
+    const guide = await gateway.fetch(new Request("http://gateway.test/docs/stop-repeating-mistakes"))
+    expect(guide.status).toBe(200)
+    const guideHtml = await guide.text()
+    expect(guideHtml).toContain("<h1>How to stop your coding agent from repeating the same mistakes</h1>")
+    expect(guideHtml).toContain("Why does my coding agent keep making the same mistake?")
+    expect(guideHtml.toLowerCase()).not.toContain("deepseek")
+    expect(guideHtml).not.toContain("Necora")
+
+    const sitemap = await gateway.fetch(new Request("http://gateway.test/sitemap.xml"))
+    const sitemapXml = await sitemap.text()
+    expect(sitemapXml).toContain("https://gristcode.tech/docs/t3-code-alternatives")
+    expect(sitemapXml).toContain("https://gristcode.tech/docs/grist-vs-opencode")
+    expect(sitemapXml).toContain("https://gristcode.tech/docs/stop-repeating-mistakes")
+  })
+
   test("binds a CLI login after the site approves the invite", async () => {
     const gateway = createGateway({ adminToken: "secret" })
     const minted = await call(gateway.fetch, "POST", "/v1/admin/invites", {
@@ -1900,6 +1935,9 @@ describe("muse connector", () => {
     expect(text).toContain("verified memory")
     expect(text).toContain("Rune")
     expect(text).toContain("https://gristcode.tech/llms-connector.txt")
+    expect(text).toContain("https://gristcode.tech/docs/t3-code-alternatives")
+    expect(text).toContain("https://gristcode.tech/docs/grist-vs-opencode")
+    expect(text).toContain("https://gristcode.tech/docs/stop-repeating-mistakes")
   })
 
   test("/llms-connector.txt serves the connector guide", async () => {

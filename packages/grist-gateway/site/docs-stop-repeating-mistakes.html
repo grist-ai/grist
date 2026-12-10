@@ -1,0 +1,129 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>How to stop your coding agent from repeating the same mistakes — Grist docs</title>
+<meta name="description" content="Why coding agents repeat mistakes (stateless sessions and unverified rules files), what actually works (lessons admitted only when a check proves them, recalled at session start, graded so bad lessons retire), a manual lessons-file method, and how Grist's verified memory implements it.">
+<link rel="canonical" href="https://gristcode.tech/docs/stop-repeating-mistakes">
+<link rel="icon" href="/favicon.svg" type="image/svg+xml">
+<link rel="apple-touch-icon" href="/apple-touch-icon.png">
+<link rel="preconnect" href="https://fonts.googleapis.com">
+<link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
+<link href="https://fonts.googleapis.com/css2?family=Inter:wght@400;520;560;650;680&display=swap" rel="stylesheet">
+<link rel="stylesheet" href="/site.css">
+</head>
+<body>
+<header class="nav"><div class="wrap nav-in">
+<a class="mark" href="/" aria-label="Grist">
+        <svg class="wordmark" xmlns="http://www.w3.org/2000/svg" viewBox="0 0 156 42" fill="none" aria-hidden="true">
+          <g fill="currentColor">
+            <path d="M0 6H24V12H6V30H24V36H0V6ZM18 18H24V24H12V18H18Z" />
+            <path d="M36 6H54V12H42V18H54V24H48V18H42V36H36V6ZM48 24H54V36H48V24Z" />
+            <path d="M66 6H72V36H66V6Z" />
+            <path d="M84 6H108V12H90V18H108V36H84V30H102V24H84V6Z" />
+            <path d="M120 6H156V12H141V36H135V12H120V6Z" />
+          </g>
+        </svg>
+      </a>
+<nav class="nav-links">
+  <a href="/#concepts">Concepts</a>
+  <a href="/docs">Docs</a>
+  <a href="https://github.com/grist-ai/grist">GitHub</a><a class="star-chip" href="https://github.com/grist-ai/grist" aria-label="Star Grist on GitHub"><svg viewBox="0 0 16 16" aria-hidden="true"><path d="M8 1.5l2.05 4.15 4.58.67-3.31 3.23.78 4.56L8 12.02l-4.1 2.09.78-4.56L1.37 6.32l4.58-.67L8 1.5z"/></svg><span data-gh-stars>star</span></a>
+  <a class="btn ghost" href="/login">Sign in</a>
+  <a class="btn accent" href="/#get-started">Get started</a>
+</nav>
+</div></header>
+<div class="wrap docs-layout">
+    <aside class="docs-side">
+    <a href="/docs">Docs home</a>
+    <b>[ start ]</b>
+    <a href="/docs/quickstart">Quickstart</a>
+    <b>[ concepts ]</b>
+    <a href="/docs/concepts">Concepts overview</a>
+    <a href="/docs/gate">The Jev gate</a>
+    <a href="/docs/ladder">The ladder</a>
+    <a href="/docs/specialists">Specialists</a>
+    <a href="/docs/solpi">SoL-Pi</a>
+    <a href="/docs/memory">Verified memory</a>
+    <a href="/docs/dreaming">Dreaming & calibration</a>
+    <a href="/docs/codemap">Code map</a>
+    <a href="/docs/actors">Actors</a>
+    <b>[ guides ]</b>
+    <a href="/docs/gateway">Gateway & keys</a>
+    <a href="/docs/cli">CLI reference</a>
+    <a href="/docs/desktop">Desktop</a>
+    <a href="/docs/enterprise">Enterprise</a>
+    <a href="/docs/skills">Skills</a>
+    <a href="/docs/mcp">MCP gateway</a>
+    <b>[ compare ]</b>
+    <a href="/docs/t3-code-alternatives">T3 Code alternatives</a>
+    <a href="/docs/grist-vs-opencode">Grist vs OpenCode</a>
+    <a href="/docs/stop-repeating-mistakes" class="on">Stop repeating mistakes</a>
+    <b>[ more ]</b>
+    <a href="/docs/releases">Release notes</a>
+    <a href="/docs/faq">FAQ</a>
+    </aside>
+  <main class="prose">
+<p class="kicker">[ docs &middot; guides ]</p>
+<h1>How to stop your coding agent from repeating the same mistakes</h1>
+<p class="lede">Coding agents repeat mistakes because every session starts stateless, and the usual fix, a rules file the agent maintains itself, stores advice nobody ever verified. What works is a stricter admission rule for lessons: a lesson is captured only when a check proves it, it is recalled at the start of the next session, and it is retired when later outcomes contradict it. You can run that discipline by hand with a lessons file and a verification habit, set out below, or use a harness with verified memory built in.</p>
+<h2>Why agents repeat mistakes</h2>
+<p><strong>Sessions are stateless.</strong> The agent that fixed your flaky upload test on Tuesday is not the agent that opens on Wednesday. Inside a session it can be brilliant; across sessions, nothing carries over unless something outside the session stores it. The model does not learn from your repo between runs, and the transcript of the run that taught the lesson is gone.</p>
+<p><strong>Rules files are unverified.</strong> The standard advice is to write the lesson into CLAUDE.md, AGENTS.md or a notes file. But an entry in a rules file is a claim, not a fact. Some entries are wrong the day they are written: the agent &ldquo;learned&rdquo; from a run that actually failed, guessed at a root cause it never confirmed, or generalized from one incident. Nothing in the file distinguishes a lesson proven by a passing test suite from a plausible sentence the agent wrote about itself.</p>
+<p><strong>Rules decay and pile up.</strong> The codebase changes and the rules do not. Entries accumulate, contradict each other, and point at files that moved. As the file grows, the agent weighs a stale rule from three months ago the same as a fresh one, and so, eventually, do you. A memory that cannot be corrected becomes superstition with good formatting.</p>
+<p><strong>There is no outcome signal.</strong> In most setups, a lesson from a failed approach is recorded with exactly the confidence of a lesson from a passing one, if it is recorded at all. The failed approach itself is rarely written down, so the next session, facing the same problem, reasonably tries the same thing.</p>
+<h2>What actually works</h2>
+<p>Three principles, each aimed at one cause above:</p>
+<ul>
+  <li><strong>Admit lessons on evidence, not narrative.</strong> A lesson enters the store when its outcome is verified: the project&rsquo;s checks passed over the change, you reviewed and approved the work, or you corrected the agent yourself (the correction is the strongest lesson of all). An approach that failed its check is recorded too, labelled as failed, so it is avoided rather than retried.</li>
+  <li><strong>Recall at session start, scoped to the project.</strong> Lessons only help if they are in front of the agent before it starts, not filed somewhere it might grep. And they should be scoped: what your payments service proved should not brief an unrelated repo.</li>
+  <li><strong>Grade outcomes so lessons can retire.</strong> Every new run is itself evidence. When a stored lesson is contradicted by a later verified result, the later result wins and the lesson is updated or dropped. Memory needs a feedback loop, or it fossilizes.</li>
+</ul>
+<h2>The manual method: a lessons file with a verification habit</h2>
+<p>You can run this discipline with any coding agent, today, with no new tools. It takes about five minutes of habit per working session.</p>
+<p><strong>1. Keep one file.</strong> Create <code>LESSONS.md</code> in the repo root, and add one line to your agent&rsquo;s rules file (CLAUDE.md, AGENTS.md, or your tool&rsquo;s equivalent): &ldquo;Read LESSONS.md before starting work.&rdquo; The rules file becomes a pointer; the lessons file is the store.</p>
+<p><strong>2. Fix the entry format.</strong> Every entry has four parts: the lesson in one line, the evidence, the date, and the scope. For example:</p>
+<pre><code>## Upload retries must stay idempotent
+- Lesson: retry logic in src/upload goes through queue.enqueueOnce, never a raw loop.
+- Evidence: bun test src/upload passed after the change (2026-11-18); the raw loop double-charged in the failing test before it.
+- Scope: src/upload
+
+## Failed: mocking the S3 client to fix the flaky test
+- Lesson: do not mock the S3 client in upload tests; the flake was clock skew, fixed by injecting the clock.
+- Evidence: check_failed, three runs, 2026-11-20.
+- Scope: src/upload tests</code></pre>
+<p><strong>3. Enforce the admission rule.</strong> An entry is added only at the end of a run whose checks passed, or when you personally corrected the agent&rsquo;s work. If an approach failed, it goes in as a cautionary entry whose lesson line starts with &ldquo;Failed:&rdquo;. Do not let the agent edit the file mid-run on its own say-so; its summary of the run is a claim, and claims are what got you here.</p>
+<p><strong>4. Recall deliberately.</strong> The pointer line in the rules file makes the agent read the lessons at session start. Keep the file short enough that this is cheap: if it grows past what you would read yourself in two minutes, it is time to prune.</p>
+<p><strong>5. Prune monthly.</strong> Pick a sample of entries, re-run their evidence, and delete what no longer reproduces. Merge duplicates. This is the step everyone skips and the step that keeps the store trustworthy; a short file the agent trusts beats a long one it has learned to ignore.</p>
+<p>That is the whole method. Its weakness is that it runs on your discipline: the admission rule, the recall and the pruning are habits, and habits lapse under deadline pressure. Which is why harnesses automate it.</p>
+<h2>How Grist implements it</h2>
+<p>Grist&rsquo;s <a href="/docs/memory">verified memory</a> is this method with the discipline enforced by the harness instead of by you. A lesson is admitted only against an outcome kind:</p>
+<table>
+  <tr><th>Outcome</th><th>Meaning</th></tr>
+  <tr><td><code>tests_passed</code></td><td>The change was verified by the project&rsquo;s own checks.</td></tr>
+  <tr><td><code>user_approved</code></td><td>You reviewed the work and approved it.</td></tr>
+  <tr><td><code>user_corrected</code></td><td>You fixed the agent&rsquo;s work; the correction itself is the lesson, weighted heavily.</td></tr>
+  <tr><td><code>check_failed</code></td><td>A cautionary record: this approach failed its check, so the next run does not repeat it.</td></tr>
+</table>
+<p>Recall is automatic and scoped: each session is briefed from its project&rsquo;s memory before it starts, and failures are mined from run records automatically, so a failed approach is on file even if nobody wrote it down. Records decay unless re-verified, and a curation pass (<a href="/docs/dreaming">Dreaming</a>) merges duplicates, archives the stale and retires lessons that newer verified successes have disproven. When Grist drives an external agent such as Claude Code or Codex as an <a href="/docs/actors">actor</a>, the grading is stricter still: Grist re-runs the repo&rsquo;s checks itself, and an outcome the agent merely reported is stored as attested, in a separate store, never served as verified memory. By default the memory is a plain JSON file in the project (<code>.grist/memory.json</code>) that you can read, diff, delete, or browse in the desktop app, and teams can share one store so a lesson proven by one person&rsquo;s agent briefs everyone&rsquo;s.</p>
+<div class="callout"><p>Memory never updates model weights. It is retrieval plus feedback, which is exactly why you can inspect it, correct it, and delete it. If you take one idea from this guide, take the admission rule: never let an agent store a lesson it has not proven.</p></div>
+<h2>Frequently asked questions</h2>
+<div class="faq">
+<details><summary>Why does my coding agent keep making the same mistake?</summary><p>Because sessions start stateless and nothing verified carries over. The run that discovered the fix ended, its transcript went with it, and the next session has the same knowledge the first one started with. The fix is a store outside the session that admits lessons only when a check proves them, and recalls them at the start of the next session: the manual method above, or <a href="/docs/memory">verified memory</a> in Grist.</p></details>
+<details><summary>Do rules files like CLAUDE.md or AGENTS.md stop repeat mistakes?</summary><p>Partly. They are good for standing preferences (style, commands, boundaries) and they do get read. But as a memory of what worked they have three flaws: entries are unverified claims, they decay as the code changes, and they record failures poorly, so the same failed approach stays attractive. They work best as a thin pointer to a verified lessons store, not as the store itself.</p></details>
+<details><summary>What is verified memory?</summary><p>Memory with an admission rule: a lesson is stored only when an outcome proves it (the project&rsquo;s checks passed, you approved the work, or you corrected it), failed approaches are stored as labelled cautions, and stored lessons are recalled at the start of later sessions and retired when later verified outcomes contradict them. Grist implements it natively; the manual method in this guide approximates it with any agent.</p></details>
+<details><summary>How is this different from letting the agent keep a notes file?</summary><p>A notes file is written by the agent, from its own narrative, with no check on whether the run it describes actually worked, and no mechanism to retire notes that stop being true. Verified memory inverts both: admission requires evidence the harness collects by re-running your checks, and curation is mechanical and continuous. The agent&rsquo;s claims are the input to grading, never the grade.</p></details>
+</div>
+    <nav class="pager"><a href="/docs/grist-vs-opencode">&larr; Grist vs OpenCode</a><a href="/docs/memory">Verified memory &rarr;</a></nav>
+  </main>
+</div>
+<footer><div class="wrap foot">
+  <nav><b>product</b><a href="/#concepts">Concepts</a><a href="/docs">Docs</a><a href="/download/grist-desktop-mac-arm64.dmg">Download for macOS</a><a href="https://github.com/grist-ai/grist">GitHub</a></nav>
+  <nav><b>docs</b><a href="/docs/quickstart">Quickstart</a><a href="/docs/gate">The Jev gate</a><a href="/docs/memory">Verified memory</a><a href="/docs/cli">CLI reference</a></nav>
+  <nav><b>legal</b><a href="/privacy">Privacy Policy</a><a href="/terms">Terms of Use</a><a href="/acceptable-use">Acceptable Use Policy</a><a href="/cookies">Cookie Policy</a></nav>
+  <p class="fine">Grist is free for personal and noncommercial use. Inference runs on your own provider key. Questions: <a href="mailto:admin@gristcode.tech">admin@gristcode.tech</a></p>
+</div></footer>
+<script src="/site.js" defer></script>
+</body>
+</html>

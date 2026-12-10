@@ -1,0 +1,136 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>T3 Code alternatives — Grist docs</title>
+<meta name="description" content="T3 Code alternatives compared: Orca, Paseo, Paradev, Conductor, Synara, Zuse, Happy, amux, Capy, and Grist with Rune, which adds verified memory and graded outcomes to parallel agent runs.">
+<link rel="canonical" href="https://gristcode.tech/docs/t3-code-alternatives">
+<link rel="icon" href="/favicon.svg" type="image/svg+xml">
+<link rel="apple-touch-icon" href="/apple-touch-icon.png">
+<link rel="preconnect" href="https://fonts.googleapis.com">
+<link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
+<link href="https://fonts.googleapis.com/css2?family=Inter:wght@400;520;560;650;680&display=swap" rel="stylesheet">
+<link rel="stylesheet" href="/site.css">
+</head>
+<body>
+<header class="nav"><div class="wrap nav-in">
+<a class="mark" href="/" aria-label="Grist">
+        <svg class="wordmark" xmlns="http://www.w3.org/2000/svg" viewBox="0 0 156 42" fill="none" aria-hidden="true">
+          <g fill="currentColor">
+            <path d="M0 6H24V12H6V30H24V36H0V6ZM18 18H24V24H12V18H18Z" />
+            <path d="M36 6H54V12H42V18H54V24H48V18H42V36H36V6ZM48 24H54V36H48V24Z" />
+            <path d="M66 6H72V36H66V6Z" />
+            <path d="M84 6H108V12H90V18H108V36H84V30H102V24H84V6Z" />
+            <path d="M120 6H156V12H141V36H135V12H120V6Z" />
+          </g>
+        </svg>
+      </a>
+<nav class="nav-links">
+  <a href="/#concepts">Concepts</a>
+  <a href="/docs">Docs</a>
+  <a href="https://github.com/grist-ai/grist">GitHub</a><a class="star-chip" href="https://github.com/grist-ai/grist" aria-label="Star Grist on GitHub"><svg viewBox="0 0 16 16" aria-hidden="true"><path d="M8 1.5l2.05 4.15 4.58.67-3.31 3.23.78 4.56L8 12.02l-4.1 2.09.78-4.56L1.37 6.32l4.58-.67L8 1.5z"/></svg><span data-gh-stars>star</span></a>
+  <a class="btn ghost" href="/login">Sign in</a>
+  <a class="btn accent" href="/#get-started">Get started</a>
+</nav>
+</div></header>
+<div class="wrap docs-layout">
+    <aside class="docs-side">
+    <a href="/docs">Docs home</a>
+    <b>[ start ]</b>
+    <a href="/docs/quickstart">Quickstart</a>
+    <b>[ concepts ]</b>
+    <a href="/docs/concepts">Concepts overview</a>
+    <a href="/docs/gate">The Jev gate</a>
+    <a href="/docs/ladder">The ladder</a>
+    <a href="/docs/specialists">Specialists</a>
+    <a href="/docs/solpi">SoL-Pi</a>
+    <a href="/docs/memory">Verified memory</a>
+    <a href="/docs/dreaming">Dreaming & calibration</a>
+    <a href="/docs/codemap">Code map</a>
+    <a href="/docs/actors">Actors</a>
+    <b>[ guides ]</b>
+    <a href="/docs/gateway">Gateway & keys</a>
+    <a href="/docs/cli">CLI reference</a>
+    <a href="/docs/desktop">Desktop</a>
+    <a href="/docs/enterprise">Enterprise</a>
+    <a href="/docs/skills">Skills</a>
+    <a href="/docs/mcp">MCP gateway</a>
+    <b>[ compare ]</b>
+    <a href="/docs/t3-code-alternatives" class="on">T3 Code alternatives</a>
+    <a href="/docs/grist-vs-opencode">Grist vs OpenCode</a>
+    <a href="/docs/stop-repeating-mistakes">Stop repeating mistakes</a>
+    <b>[ more ]</b>
+    <a href="/docs/releases">Release notes</a>
+    <a href="/docs/faq">FAQ</a>
+    </aside>
+  <main class="prose">
+<p class="kicker">[ docs &middot; compare ]</p>
+<h1>T3 Code alternatives</h1>
+<p class="lede">T3 Code is a free, MIT-licensed control plane that runs Claude Code, Codex, Cursor and other agent CLIs in parallel from one window, on your own subscriptions. The alternatives below do the same job with different tradeoffs: Orca, Paseo, Paradev, Conductor, Synara, Zuse, Happy, amux and Capy each run your existing agents in parallel, usually one Git worktree per task, with diff review. Grist, driven from its desktop app Rune, covers that ground and adds a layer after the run: every outcome is graded against your repo&rsquo;s own checks, and the proven lessons are stored as verified memory for the next session.</p>
+<h2>What T3 Code is</h2>
+<p><a href="https://t3code.org">T3 Code</a> describes itself as &ldquo;the open-source control plane for Claude Code, Codex, Cursor and friends&rdquo;: not another agent, but a cockpit for the ones you already use. A small server on your machine starts the official harnesses for Claude Code, Codex, Cursor, OpenCode, Grok Build, Antigravity, Kiro, Pi and any agent that speaks the Agent Client Protocol (ACP), and streams them to desktop, web and mobile clients. Each thread gets a Git worktree, diffs are reviewed per turn, and you can commit, push, open a pull request, hand a thread to a different agent mid-flight, or approve the next step from your phone. Its FAQ is explicit about money: T3 Code is MIT licensed with no paid tier, and you only pay for the agent subscriptions you already have.</p>
+<h2>What the alternatives share, and where they split</h2>
+<p>Every tool on this page starts from the same insight: the agent CLIs got good before the tooling around them did, so the valuable layer is orchestration. They run agents you already pay for, in parallel, isolated from each other, and they show you diffs to review. They split on three questions:</p>
+<ul>
+  <li><strong>Where do runs execute?</strong> On your machine (Paseo, Synara, Happy), in a vendor cloud (Capy, Conductor Cloud), or either (Orca, Paradev, Zuse, amux).</li>
+  <li><strong>Where do you steer from?</strong> A desktop window, a phone, a web dashboard, or all three.</li>
+  <li><strong>What happens when a run finishes?</strong> For most, the record is status, timers and the diff. Grist grades the outcome against your repo&rsquo;s checks and writes the lesson to memory, so the next run, by any agent, starts from what was proven.</li>
+</ul>
+<h2>The alternatives at a glance</h2>
+<table>
+  <tr><th>Tool</th><th>What it is</th><th>Agents it drives</th><th>Runs on</th><th>Cost and license</th></tr>
+  <tr><td><strong>Grist (Rune)</strong></td><td>Harness over your agent CLIs, with verified memory and a grade for every run</td><td>Claude Code, Codex, OpenCode, Cursor, Grok Build, Antigravity, Hermes, OpenClaw, any ACP agent</td><td>macOS desktop today; CLI on macOS and Linux</td><td>Free for personal and noncommercial use (PolyForm Noncommercial)</td></tr>
+  <tr><td><strong>Orca</strong></td><td>Agent IDE running agents in parallel worktrees</td><td>Claude Code, Codex, OpenCode, Cursor CLI, Copilot, Gemini, Grok, any agent CLI</td><td>macOS, Windows, Linux; iOS and Android companion</td><td>Free (MIT)</td></tr>
+  <tr><td><strong>Paseo</strong></td><td>Self-hosted daemon with desktop, mobile, web and CLI clients</td><td>Claude Code, Codex, Copilot, OpenCode, Cursor, Gemini CLI, Antigravity, Pi, more</td><td>Your machine; clients on desktop, iOS, Android and web</td><td>Free (Apache-2.0), sponsor funded</td></tr>
+  <tr><td><strong>Paradev</strong></td><td>Desktop workspace for parallel agents, formerly Superset</td><td>Claude Code, Codex, OpenCode, Amp, Gemini CLI, Cursor Agent, more</td><td>macOS (Linux experimental); mobile apps</td><td>Free plan; paid per-user tiers (MIT)</td></tr>
+  <tr><td><strong>Conductor</strong></td><td>Parallel agents in isolated workspaces, local or in its cloud</td><td>Claude Code, Codex, Cursor, OpenCode, Antigravity, Muse Code</td><td>Mac app and iOS; cloud sandboxes</td><td>Not published on its site</td></tr>
+  <tr><td><strong>Synara</strong></td><td>Local-first control plane over installed agent runtimes</td><td>Claude Code, Codex, OpenCode, Cursor, Antigravity, Grok Build, Devin CLI, Pi, more</td><td>macOS, Windows, Linux; iOS beta</td><td>Free; Alto adds remote access for $9.99/mo (MIT)</td></tr>
+  <tr><td><strong>Zuse</strong></td><td>Workspace for parallel agents, local or on cloud computers</td><td>Claude Code, Codex, Gemini, OpenCode, twelve integrations, any ACP agent</td><td>macOS, Windows, Linux; mobile clients</td><td>Desktop free in beta; Cloud from $20/mo (AGPL-3.0)</td></tr>
+  <tr><td><strong>Happy</strong></td><td>Phone-first client for agents running on your computer</td><td>Claude Code, Codex, Grok, Gemini, ACP agents</td><td>Your computer; iOS, Android and web clients</td><td>Free (MIT); voice is a paid extra</td></tr>
+  <tr><td><strong>amux</strong></td><td>Self-hosted control plane and task board for agent teams</td><td>Claude Code, Codex, Gemini CLI, OpenCode, Ollama</td><td>Server on macOS and Linux; web, iOS and Mac clients</td><td>Self-hosted free; Cloud from $39/mo (source-available)</td></tr>
+  <tr><td><strong>Capy</strong></td><td>Cloud platform running its own agent in parallel threads</td><td>Its own agent, on your ChatGPT, Copilot or SuperGrok subscription, or API keys</td><td>Cloud machines or your computer; web and desktop</td><td>Free tier; paid from $20/mo</td></tr>
+</table>
+<p>Descriptions, platforms and prices above are taken from each tool&rsquo;s own site, checked December 2026. Where a site does not publish a price, the table says so rather than guessing.</p>
+<h2>Grist (Rune)</h2>
+<p>Grist is a coding-agent harness, and <a href="/docs/desktop">Rune</a> is its desktop app. Like T3 Code, it drives the agent CLIs you already pay for: Claude Code, Codex, OpenCode, Cursor, Grok Build, Antigravity, Hermes and OpenClaw register as <a href="/docs/actors">actors</a>, and any ACP agent can register by command alone. It fans work out to parallel subagents, and its lineage view shows each branch. The difference is what the lineage carries. In the tools above, a finished branch shows status and a diff. In Grist, every run, native, fanned out, or driven through an external actor, is <a href="/docs/actors">graded by Grist itself</a>: verified when Grist re-runs your repo&rsquo;s checks over a real change and they pass, attested when an agent merely reported success, failed when the check fails. Verified outcomes enter <a href="/docs/memory">verified memory</a>, failed approaches are recorded at full strength so no actor retries them, and the memory briefs the next session whichever agent runs it. Teams also share skills, memory and actor policy as versioned <a href="/docs/skills">team objects</a>, which none of the parallel-run tools above attempt. Honest limits: Rune is macOS only today (the CLI runs on macOS and Linux), and Grist is PolyForm Noncommercial, free for personal and noncommercial use, where most tools on this page are MIT. <a href="/releases/Grist-0.1.0.dmg">Download Rune for macOS</a>.</p>
+<h2>Orca</h2>
+<p><a href="https://orca.dev">Orca</a>, by Stably AI, calls itself an agent development environment: a desktop app for macOS, Windows and Linux, with an iOS and Android companion, that runs Claude Code, Codex, OpenCode, Grok, Gemini, Cursor CLI, GitHub Copilot and any other agent CLI in parallel, each in its own Git worktree. Terminals, a browser, in-app diff review and SSH remote development live in the same window, and Orca Bots take jobs from Slack, Linear, GitHub, Gmail, a schedule or a webhook. It is free and MIT licensed. If you want the broadest cross-platform desktop in this category, Orca is the one to beat.</p>
+<h2>Paseo</h2>
+<p><a href="https://paseo.sh">Paseo</a> is an open-source agentic development environment (Apache-2.0) built around a self-hosted daemon on your machine. Desktop, native iOS and Android, web and CLI clients connect to the daemon, which manages Claude Code, Codex, Copilot, OpenCode, Pi, Antigravity, Muse Code, Cursor, Gemini CLI and more, many at once, each in its own worktree. It claims built-in orchestration (agents launching and talking to other agents), voice control, diff and pull request review in the app, and a privacy-first posture: no telemetry, no forced login, and an optional end-to-end encrypted relay for remote access. It is built by one person and funded by sponsors; its site states no price.</p>
+<h2>Paradev</h2>
+<p><a href="https://paradev.com">Paradev</a> (formerly Superset) is an MIT-licensed desktop workspace for running an army of coding agents in parallel. Any CLI agent works, with built-in support for Claude Code, Codex, OpenCode, Amp, Gemini CLI and Cursor Agent; each task gets its own Git worktree and branch, runs as a chat or in a terminal, and ends in a diff viewer and pull requests. Automations, remote and cloud workspaces, iPhone, iPad and Android apps, a CLI, a TypeScript SDK and an MCP server round it out, and it runs on your own agent subscriptions and keys rather than proxying model calls. The desktop app is macOS today, with an experimental Linux build and no Windows build yet. A free plan covers one user locally; Pro, Team and Ultra tiers are paid per user.</p>
+<h2>Conductor</h2>
+<p><a href="https://www.conductor.build">Conductor</a> runs the first-party Claude Code, Codex, Cursor, OpenCode, Muse Code and Antigravity agents in parallel. On your Mac, each workspace is an isolated Git worktree on its own branch, with its own files, commands, chats and review flow; Conductor Cloud moves the same idea into isolated microVM sandboxes, and workspaces can be shared, which its site calls multiplayer. An iOS app and an API accompany the Mac app, and everything runs on your own subscriptions and keys. Its site currently publishes no pricing and no license.</p>
+<h2>Synara</h2>
+<p><a href="https://trysynara.com">Synara</a> (formerly DP Code) is a local-first, MIT-licensed desktop app for macOS, Windows and Linux that acts as a control plane over the agent runtimes already installed and authenticated on your machine. Its FAQ lists ten: Claude Code, Codex, OpenCode, Cursor, Antigravity, Grok Build, Devin CLI, Pi, Oh My Pi and Factory Droid. Each task gets its own terminal, browser, diff and Git worktree; providers can be handed a task mid-flight, work ships as pull requests, and Remote Connections lets one computer steer Synara on another, with an iPhone and iPad beta for remote control. The free plan runs ten agents side by side with no account; the optional Alto tier ($9.99/mo) adds remote access and its design tool. It sells no model plan: you use your existing provider accounts.</p>
+<h2>Zuse</h2>
+<p><a href="https://www.zuse.sh">Zuse</a> is an AGPL-3.0 workspace for your coding agents, with desktop apps for macOS, Windows and Linux, cloud chats in the browser, and iPhone, iPad and Android clients for following along. It runs your existing agents in parallel, naming Claude Code, Codex, Gemini and OpenCode for cloud runs, claims twelve built-in integrations plus its own Zuse agent and any ACP agent, and isolates each task in its own Git worktree locally or on a fresh cloud computer. Its distinguishing features are Zappers, orchestrators that split a goal across agents, scheduled and webhook automations, and delegation by tagging @zuse in Slack, Linear or GitHub. The desktop app is free during beta on your own subscriptions and keys; Zuse Cloud starts at $20/mo, and the site says it never charges for model tokens.</p>
+<h2>Happy</h2>
+<p><a href="https://happy.engineering">Happy</a> (formerly Happy Coder) is the phone-first entry: an MIT-licensed workspace where Claude Code, Codex, Grok, Gemini and ACP agents run on your own computer through Happy Desktop or the <code>happy</code> CLI, while the iOS, Android, web and desktop clients let you start and steer sessions from anywhere. From your phone you can send messages, answer permission requests, stop a turn, switch models, and review files and Git diffs; sessions are relayed end-to-end encrypted, paired by QR code, so the relay server cannot read them. It is free; voice input is the one paid feature, with a free monthly allowance before a subscription applies.</p>
+<h2>amux</h2>
+<p><a href="https://amux.io">amux</a> is a self-hosted control plane for running an AI engineering team: one Rust binary plus SQLite on macOS or Linux, running Claude Code, Codex, Gemini CLI, OpenCode and Ollama-backed agents in parallel against a shared task board. Tasks are claimed atomically, agents hand work to each other with @mention handoffs, schedules and usage-limit recovery are built in, and you steer from a web dashboard, an iPhone or iPad app, or a Mac app, with remote access over Tailscale. Self-hosting is free with every feature; the optional amux Cloud (Solo $39/mo and up) keeps agents running while your laptop sleeps. It is source-available under MIT plus Commons Clause, which restricts reselling it.</p>
+<h2>Capy</h2>
+<p><a href="https://capy.ai">Capy</a> is the outlier on this page: a cloud and desktop platform that runs its own agent rather than wrapping the Claude Code or Codex CLIs. You connect a ChatGPT (Codex), GitHub Copilot or SuperGrok subscription, or your own API keys at no markup, and Capy runs parallel threads, each on an isolated cloud machine or on your own computer through its desktop app. Long-lived Captains coordinate large numbers of agents and subagents, an Autofix loop works a pull request through CI failures, review comments and merge conflicts until it is merge-ready, and threads stay alive after you close your laptop and can move between cloud and local machines mid-task. A free tier runs agents on your own computers; paid plans start at $20/mo per organization with unlimited members.</p>
+<h2>Where Grist is different</h2>
+<p>Read the descriptions above, all drawn from the tools&rsquo; own sites, and a pattern emerges: the category is very good at starting agents and reviewing diffs, and quiet about what the fleet learned. Grist is built around the step after the run. Outcomes are graded against your repo&rsquo;s own checks, not self-reported. Proven lessons, and proven failures, are stored once and recalled by every actor, so a fix Claude Code proved on Monday briefs Codex on Friday. And the shared layer is versioned team property, memory, skills and policy, not one laptop&rsquo;s state. If parallel runs are all you need, several tools above are excellent and most are MIT. If the runs are compounding into knowledge your team keeps, that is the gap Grist exists to close. The method behind it is written up in <a href="/docs/stop-repeating-mistakes">how to stop your coding agent from repeating the same mistakes</a>.</p>
+<h2>Frequently asked questions</h2>
+<div class="faq">
+<details><summary>What is the best T3 Code alternative?</summary><p>It depends on what you are missing. For a cross-platform desktop with every agent CLI in parallel worktrees, look at Orca, Synara or Zuse. For steering agents from your phone, Happy and Paseo lead. For a self-hosted team task board, amux. For the layer T3 Code does not have, outcomes graded against your repo&rsquo;s checks and a verified memory shared by every agent, Grist with Rune is the alternative built for that; see <a href="/docs/memory">verified memory</a> and <a href="/docs/actors">actors</a>.</p></details>
+<details><summary>Is T3 Code free?</summary><p>Yes. Per its own FAQ, T3 Code is MIT licensed and has no paid tier; you pay only for the agent subscriptions you already use, and it never resells tokens. Most alternatives on this page are also free and open source; the exceptions are Capy (free tier, paid plans), amux Cloud and Zuse Cloud (paid hosted tiers), Paradev&rsquo;s paid per-user tiers, and Grist, which is free for personal and noncommercial use.</p></details>
+<details><summary>Which T3 Code alternatives run on Windows?</summary><p>Orca, Synara and Zuse list Windows desktop apps, and Capy runs in the cloud and on desktop. Paradev is macOS with an experimental Linux build; Conductor and Happy centre on Mac plus mobile. Grist&rsquo;s desktop app Rune is macOS today, and its CLI runs on macOS and Linux.</p></details>
+<details><summary>Do these tools replace Claude Code or Codex?</summary><p>No, with Capy the partial exception (it runs its own agent on your subscription). The rest are control planes and harnesses: they start the official agent CLIs on your own subscriptions and keys, run them in parallel, and manage worktrees, diffs and review around them. Your agent accounts, and their bills, stay yours.</p></details>
+<details><summary>Which of these tools remembers what worked?</summary><p>Of the tools on this page, Grist is the one whose product is built on it: <a href="/docs/memory">verified memory</a> stores only outcomes proven by your repo&rsquo;s checks, records failed approaches so they are not retried, and recalls the result at the start of every later session, whichever agent runs it. The others, per their own sites, keep session history, worktrees and diffs, which is a record of what happened rather than a graded record of what worked.</p></details>
+</div>
+    <nav class="pager"><a href="/docs/faq">&larr; FAQ</a><a href="/docs/grist-vs-opencode">Grist vs OpenCode &rarr;</a></nav>
+  </main>
+</div>
+<footer><div class="wrap foot">
+  <nav><b>product</b><a href="/#concepts">Concepts</a><a href="/docs">Docs</a><a href="/download/grist-desktop-mac-arm64.dmg">Download for macOS</a><a href="https://github.com/grist-ai/grist">GitHub</a></nav>
+  <nav><b>docs</b><a href="/docs/quickstart">Quickstart</a><a href="/docs/gate">The Jev gate</a><a href="/docs/memory">Verified memory</a><a href="/docs/cli">CLI reference</a></nav>
+  <nav><b>legal</b><a href="/privacy">Privacy Policy</a><a href="/terms">Terms of Use</a><a href="/acceptable-use">Acceptable Use Policy</a><a href="/cookies">Cookie Policy</a></nav>
+  <p class="fine">Grist is free for personal and noncommercial use. Inference runs on your own provider key. Questions: <a href="mailto:admin@gristcode.tech">admin@gristcode.tech</a></p>
+</div></footer>
+<script src="/site.js" defer></script>
+</body>
+</html>

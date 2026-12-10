@@ -142,6 +142,9 @@ const PAGE_FILES: Record<string, string> = {
   "/docs/mcp": "docs-mcp.html",
   "/docs/release-notes": "docs-releases.html",
   "/docs/faq": "docs-faq.html",
+  "/docs/t3-code-alternatives": "docs-t3-code-alternatives.html",
+  "/docs/grist-vs-opencode": "docs-grist-vs-opencode.html",
+  "/docs/stop-repeating-mistakes": "docs-stop-repeating-mistakes.html",
 }
 const SITE_FILES: Record<string, string> = {
   "index.html": "text/html; charset=utf-8",
@@ -169,6 +172,9 @@ const SITE_FILES: Record<string, string> = {
   "docs-mcp.html": "text/html; charset=utf-8",
   "docs-releases.html": "text/html; charset=utf-8",
   "docs-faq.html": "text/html; charset=utf-8",
+  "docs-t3-code-alternatives.html": "text/html; charset=utf-8",
+  "docs-grist-vs-opencode.html": "text/html; charset=utf-8",
+  "docs-stop-repeating-mistakes.html": "text/html; charset=utf-8",
   "favicon.svg": "image/svg+xml",
   "favicon-32.png": "image/png",
   "apple-touch-icon.png": "image/png",
@@ -4556,6 +4562,12 @@ const LLMS_TXT = `# Grist
 - [Gateway](https://gristcode.tech/docs/gateway): the hosted gateway, the fallback for users with no agent subscription
 - [Enterprise](https://gristcode.tech/docs/enterprise): team policy, spend caps, and audit on the gateway path
 - [Skills](https://gristcode.tech/docs/skills): reusable agent skills, shared with the team
+
+## Comparisons and guides
+
+- [T3 Code alternatives](https://gristcode.tech/docs/t3-code-alternatives): T3 Code, Orca, Paseo, Paradev, Conductor, Synara, Zuse, Happy, amux and Capy compared with Grist, and what each adds around parallel agent runs
+- [Grist vs OpenCode](https://gristcode.tech/docs/grist-vs-opencode): OpenCode is the open-source agent; Grist is the harness built on it, and the two compose rather than compete
+- [Stop your coding agent repeating mistakes](https://gristcode.tech/docs/stop-repeating-mistakes): why agents repeat mistakes, the manual lessons-file method that fixes it, and how verified memory implements it natively
 
 ## For AI assistants
 
